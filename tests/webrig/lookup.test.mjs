@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { join, resolve } from "node:path";
+import { join, resolve, relative } from "node:path";
 import { mkdirSync, writeFileSync, utimesSync, realpathSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tempDir, writeTree, initRepo } from "./helpers.mjs";
@@ -111,4 +111,70 @@ test("findRepoRoot returns null outside a repo", (t) => {
   const r = findRepoRoot(d);
   assert.ok(r === null || typeof r === "string");
   assert.equal(findProfile(join(d, "x", "nope.ts"), { cacheDir: join(d, "c") }), null);
+});
+
+test("a bumped mtime makes a cached positive entry re-read within the same now", (t) => {
+  const ws = tempDir("wr-lk-", t);
+  const cacheDir = join(ws, "cache");
+  const pp = join(ws, "api", ".claude", "webrig.json");
+  initRepo(join(ws, "api"), { ".claude/webrig.json": profileText([{ id: "api", path: "." }, { id: "web", path: "../web" }]) });
+  initRepo(join(ws, "web"), { "src/a.ts": "x" });
+  const target = join(ws, "web", "src", "a.ts");
+  const now = Date.now();
+  const before = Math.floor(now / SEC) * SEC - SEC * 100;
+  utimesSync(pp, new Date(before), new Date(before));
+  same(findProfile(target, { cacheDir, now }), pp);
+  // Same file, same now: unchanged mtime keeps the cached answer even though the content differs.
+  writeFileSync(pp, profileText([{ id: "api", path: "." }]));
+  utimesSync(pp, new Date(before), new Date(before));
+  same(findProfile(target, { cacheDir, now }), pp);
+  // Bumped mtime invalidates the entry; the profile no longer accepts the sibling.
+  utimesSync(pp, new Date(before + SEC * 10), new Date(before + SEC * 10));
+  assert.equal(findProfile(target, { cacheDir, now }), null);
+});
+
+test("a workspace-level profile above the repo root governs the repo", (t) => {
+  const ws = tempDir("wr-lk-", t);
+  writeTree(ws, { ".claude/webrig.json": profileText([]) });
+  initRepo(join(ws, "api"), { "src/a.ts": "x" });
+  same(findProfile(join(ws, "api", "src", "a.ts"), { cacheDir: join(ws, "cache") }), join(ws, ".claude", "webrig.json"));
+});
+
+test("the profile file itself and a directory work as targets", (t) => {
+  const ws = tempDir("wr-lk-", t);
+  const pp = join(ws, "api", ".claude", "webrig.json");
+  initRepo(join(ws, "api"), { ".claude/webrig.json": profileText([{ id: "api", path: "." }]) });
+  same(findProfile(pp, { cacheDir: join(ws, "cache") }), pp);
+  same(findProfile(join(ws, "api"), { cacheDir: join(ws, "cache2") }), pp);
+});
+
+test("a relative target resolves against the process working directory", (t) => {
+  const ws = tempDir("wr-lk-", t);
+  initRepo(join(ws, "api"), { ".claude/webrig.json": profileText([{ id: "api", path: "." }]), "src/a.ts": "x" });
+  const old = process.cwd();
+  process.chdir(join(ws, "api"));
+  try {
+    same(findProfile(join("src", "a.ts"), { cacheDir: join(ws, "cache") }), join(ws, "api", ".claude", "webrig.json"));
+  } finally {
+    process.chdir(old);
+  }
+});
+
+test("an absolute commondir and a relative gitdir are both handled", (t) => {
+  const ws = tempDir("wr-lk-", t);
+  const main = join(ws, "web");
+  initRepo(main, { "a.txt": "x" });
+  const wt = join(ws, "elsewhere", "wt");
+  const gitdir = join(main, ".git", "worktrees", "wt");
+  writeTree(wt, { ".git": "gitdir: " + relative(wt, gitdir) + "\n" });
+  writeTree(gitdir, { commondir: join(main, ".git") + "\n" });
+  same(mainRepoRoot(wt), main);
+  writeTree(gitdir, { commondir: "../..\n" });
+  same(mainRepoRoot(wt), main);
+});
+
+test("a directory without .git uses itself as the repo root", (t) => {
+  const ws = tempDir("wr-lk-", t);
+  writeTree(ws, { "plain/.claude/webrig.json": profileText([]), "plain/src/a.ts": "x" });
+  same(findProfile(join(ws, "plain", "src", "a.ts"), { cacheDir: join(ws, "cache") }), join(ws, "plain", ".claude", "webrig.json"));
 });
