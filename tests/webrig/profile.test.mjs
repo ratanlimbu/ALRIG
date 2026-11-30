@@ -1,0 +1,145 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { tempDir, writeTree, initRepo, commitAll } from "./helpers.mjs";
+import {
+  parseProfileText, loadProfile, openWorkspace, parseRef, filesForRef, filesForTier, isPlanned,
+  DEFAULTS, SUPPORTED_SCHEMA,
+} from "../../plugins/webrig/scripts/lib/profile.mjs";
+import { listRepoFiles, clearFileCache, isSourceFile, readText, SOURCE_EXTENSIONS } from "../../plugins/webrig/scripts/lib/files.mjs";
+
+test("BOM is stripped and defaults merge", () => {
+  const { profile, error } = parseProfileText('\uFEFF{"schemaVersion":1}');
+  assert.equal(error, null);
+  assert.equal(profile.ci.failOn, "new");
+  assert.equal(profile.policy.maxSlices, 6);
+  assert.equal(SUPPORTED_SCHEMA, 1);
+  assert.deepEqual(profile.secrets, { files: [] });
+  assert.deepEqual(profile.tests, { simulator: null, e2e: null, load: null });
+  assert.equal(DEFAULTS.policy.requireTests, "checks");
+});
+
+test("trailing comma gives a positioned error", () => {
+  const r = parseProfileText('{"a":1,}');
+  assert.equal(r.profile, null);
+  assert.match(r.error, /^Profile is not valid JSON at line 1, column \d+: /);
+});
+
+test("multi-line error position", () => {
+  const r = parseProfileText('{\n  "a": 1,\n  x\n}');
+  assert.match(r.error, /line 3, column \d+/);
+});
+
+test("comments are rejected", () => {
+  const r = parseProfileText("{ // c\n}");
+  assert.equal(r.profile, null);
+  assert.ok(r.error);
+});
+
+test("partial policy keeps other defaults", () => {
+  const { profile } = parseProfileText('{"policy":{"quickMaxFiles":5}}');
+  assert.equal(profile.policy.quickMaxFiles, 5);
+  assert.equal(profile.policy.maxSlices, 6);
+});
+
+test("non-object JSON is an error", () => {
+  assert.ok(parseProfileText("[1]").error);
+});
+
+function layout(t) {
+  const ws = tempDir("webrig-ws-", t);
+  writeTree(ws, {
+    "api/.claude/webrig.json": JSON.stringify({
+      schemaVersion: 1,
+      repos: [{ id: "api", path: ".", tiers: ["api"], tierPaths: { spa: "apps/web" } }, { id: "web", path: "../web", readOnly: true }],
+      planned: ["api:src/future/**", "api:docs"],
+    }),
+    "api/src/a.ts": "x", "api/src/a.js": "x", "api/src/sub/b.ts": "x", "api/apps/web/c.ts": "x", "api/other/d.ts": "x",
+  });
+  return ws;
+}
+
+test("openWorkspace resolves repos and exists", (t) => {
+  const ws = layout(t);
+  const p = join(ws, "api", ".claude", "webrig.json");
+  const { profile } = loadProfile(p);
+  const w = openWorkspace(p, profile);
+  assert.equal(w.profileRepoRoot, join(ws, "api"));
+  assert.equal(w.repos.find((r) => r.id === "web").root, join(ws, "web"));
+  assert.equal(w.repos.find((r) => r.id === "web").exists, false);
+  assert.equal(w.repos.find((r) => r.id === "web").readOnly, true);
+  assert.equal(w.repos.find((r) => r.id === "api").exists, true);
+  assert.equal(w.workspaceRoot, join(ws, "api"));
+  const w2 = openWorkspace(p, profile, { repoOverrides: { web: ws } });
+  assert.equal(w2.repos.find((r) => r.id === "web").root, ws);
+  assert.equal(w2.repos.find((r) => r.id === "web").exists, true);
+});
+
+test("loadProfile reports a missing file", () => {
+  const r = loadProfile(join(tempDir("webrig-x-"), "nope.json"));
+  assert.equal(r.profile, null);
+  assert.ok(r.error);
+});
+
+test("parseRef", () => {
+  assert.deepEqual(parseRef("api:src/**/*.ts"), { repoId: "api", glob: "src/**/*.ts" });
+  assert.throws(() => parseRef("C:/x"), /has no repo id/);
+  assert.throws(() => parseRef("nocolon"), /has no repo id/);
+});
+
+test("filesForRef and filesForTier", (t) => {
+  const ws = layout(t);
+  const p = join(ws, "api", ".claude", "webrig.json");
+  const w = openWorkspace(p, loadProfile(p).profile);
+  const dir = filesForRef(w, "api:src").files.sort();
+  assert.deepEqual(dir, ["src/a.js", "src/a.ts", "src/sub/b.ts"]);
+  const ts = filesForRef(w, "api:src/**/*.ts").files;
+  assert.ok(!ts.includes("src/a.js") && ts.includes("src/a.ts"));
+  assert.deepEqual(filesForRef(w, "web:x").files, []);
+  assert.throws(() => filesForRef(w, "zzz:x"), /Repo "zzz" is not in the profile\./);
+  const tier = filesForTier(w, "spa");
+  const api = tier.find((x) => x.repo.id === "api");
+  assert.deepEqual(api.files, ["apps/web/c.ts"]);
+  assert.ok(api.files.every((f) => f.startsWith("apps/web")));
+  assert.equal(filesForTier(w, "nothing").find((x) => x.repo.id === "api").files.length >= 5, true);
+});
+
+test("isPlanned", (t) => {
+  const ws = layout(t);
+  const p = join(ws, "api", ".claude", "webrig.json");
+  const w = openWorkspace(p, loadProfile(p).profile);
+  assert.ok(isPlanned(w, "api", "src/future/x.ts"));
+  assert.ok(isPlanned(w, "api", "docs/a/b.md"));
+  assert.ok(!isPlanned(w, "api", "src/a.ts"));
+  assert.ok(!isPlanned(w, "web", "src/future/x.ts"));
+});
+
+test("listRepoFiles in git: ignores ignored, includes untracked", (t) => {
+  const r = tempDir("webrig-git-", t);
+  initRepo(r, { ".gitignore": "dist/\n", "a.ts": "x", "dist/x.js": "x" });
+  writeTree(r, { "new.ts": "x" });
+  clearFileCache();
+  const f = listRepoFiles(r);
+  assert.ok(f.includes("new.ts") && f.includes("a.ts"));
+  assert.ok(!f.includes("dist/x.js"));
+  commitAll(r, "more");
+});
+
+test("listRepoFiles walks a non-git dir and skips junk", (t) => {
+  const r = tempDir("webrig-nogit-", t);
+  writeTree(r, { "a/b.ts": "x", "node_modules/m.js": "x", "dist/d.js": "x", "build/b.js": "x", ".git/h": "x" });
+  clearFileCache();
+  assert.deepEqual(listRepoFiles(r), ["a/b.ts"]);
+});
+
+test("isSourceFile and readText", (t) => {
+  assert.ok(SOURCE_EXTENSIONS.includes(".mts"));
+  assert.ok(isSourceFile("a/b.TSX") === true);
+  assert.ok(!isSourceFile("a.json"));
+  const r = tempDir("webrig-rt-", t);
+  writeTree(r, { "a.txt": "hi" });
+  assert.equal(readText(join(r, "a.txt")), "hi");
+  assert.equal(readText(join(r, "missing")), null);
+  writeTree(r, { "big.txt": "x".repeat(2 * 1024 * 1024 + 1) });
+  assert.equal(readText(join(r, "big.txt")), null);
+});
