@@ -32,17 +32,27 @@ function positionOf(text, message) {
   return `line ${line}, column ${column}`;
 }
 
+/** The parser's description of a JSON error, without its position or any quoted profile text. */
+function describeJsonError(message) {
+  const text = String(message);
+  const trailing = text.includes(" after JSON at position ");
+  const what = text.split(/ (?:in|after) JSON at position |, "/)[0].trim();
+  const lower = what.charAt(0).toLowerCase() + what.slice(1);
+  return trailing ? `${lower} after the JSON` : lower;
+}
+
 export function parseProfileText(text) {
   const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   let data;
   try {
     data = JSON.parse(src);
   } catch (e) {
-    const where = positionOf(src, e.message) ?? "unknown position";
-    return { profile: null, error: `Profile is not valid JSON at ${where}: ${e.message}` };
+    const where = positionOf(src, e.message);
+    const at = where ? ` at ${where}` : "";
+    return { profile: null, error: `The profile is not valid JSON${at} (${describeJsonError(e.message)}); correct it and run again.` };
   }
   if (!isObj(data)) {
-    return { profile: null, error: "Profile is not valid JSON at line 1, column 1: the top level must be an object" };
+    return { profile: null, error: "The profile is not a JSON object; make its top level an object and run again." };
   }
   const profile = { ...data };
   for (const [k, v] of Object.entries(DEFAULTS)) {
@@ -57,7 +67,10 @@ export function loadProfile(profilePath) {
   try {
     text = readFileSync(profilePath, "utf8");
   } catch (e) {
-    return { profile: null, error: `Profile cannot be read at ${profilePath}: ${e.code ?? e.message}` };
+    const error = e.code === "ENOENT"
+      ? `No profile was found at ${profilePath}; check the path or run /webrig:scan to create one.`
+      : `The profile at ${profilePath} cannot be read; check that it is a readable file.`;
+    return { profile: null, error };
   }
   return parseProfileText(text);
 }
@@ -116,8 +129,9 @@ export function filesForRef(ws, ref) {
   return { repo, files: listRepoFiles(repo.root).filter((f) => globMatches(glob, f)) };
 }
 
+/** Files of each repo whose tiers include `tier`, narrowed to that repo's tierPaths entry when it has one. */
 export function filesForTier(ws, tier) {
-  return ws.repos.map((repo) => {
+  return ws.repos.filter((repo) => repo.tiers.includes(tier)).map((repo) => {
     if (!repo.exists) return { repo, files: [] };
     let files = listRepoFiles(repo.root);
     const sub = repo.tierPaths[tier];

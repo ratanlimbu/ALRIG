@@ -23,12 +23,24 @@ test("BOM is stripped and defaults merge", () => {
 test("trailing comma gives a positioned error", () => {
   const r = parseProfileText('{"a":1,}');
   assert.equal(r.profile, null);
-  assert.match(r.error, /^Profile is not valid JSON at line 1, column \d+: /);
+  assert.equal(r.error,
+    "The profile is not valid JSON at line 1, column 8 (expected double-quoted property name); correct it and run again.");
 });
 
-test("multi-line error position", () => {
+test("multi-line error position, stated once", () => {
   const r = parseProfileText('{\n  "a": 1,\n  x\n}');
-  assert.match(r.error, /line 3, column \d+/);
+  assert.match(r.error, /line 3, column 3 /);
+  assert.equal(r.error.match(/line/g).length, 1);
+  assert.doesNotMatch(r.error, /position/);
+});
+
+test("a JSON error quotes no profile text", () => {
+  for (const text of ['{"a": tru}', ""]) {
+    const r = parseProfileText(text);
+    assert.equal(r.profile, null);
+    assert.match(r.error, /^The profile is not valid JSON \([^)]+\); correct it and run again\.$/, r.error);
+    assert.doesNotMatch(r.error, /tru\}|position/);
+  }
 });
 
 test("comments are rejected", () => {
@@ -44,7 +56,7 @@ test("partial policy keeps other defaults", () => {
 });
 
 test("non-object JSON is an error", () => {
-  assert.ok(parseProfileText("[1]").error);
+  assert.equal(parseProfileText("[1]").error, "The profile is not a JSON object; make its top level an object and run again.");
 });
 
 function layout(t) {
@@ -52,7 +64,7 @@ function layout(t) {
   writeTree(ws, {
     "api/.claude/webrig.json": JSON.stringify({
       schemaVersion: 1,
-      repos: [{ id: "api", path: ".", tiers: ["api"], tierPaths: { spa: "apps/web" } }, { id: "web", path: "../web", readOnly: true }],
+      repos: [{ id: "api", path: ".", tiers: ["api", "spa"], tierPaths: { spa: "apps/web" } }, { id: "web", path: "../web", readOnly: true }],
       planned: ["api:src/future/**", "api:docs"],
     }),
     "api/src/a.ts": "x", "api/src/a.js": "x", "api/src/sub/b.ts": "x", "api/apps/web/c.ts": "x", "api/other/d.ts": "x",
@@ -76,10 +88,12 @@ test("openWorkspace resolves repos and exists", (t) => {
   assert.equal(w2.repos.find((r) => r.id === "web").exists, true);
 });
 
-test("loadProfile reports a missing file", () => {
-  const r = loadProfile(join(tempDir("webrig-x-"), "nope.json"));
+test("loadProfile reports a missing or unreadable file without an error code", (t) => {
+  const dir = tempDir("webrig-x-", t);
+  const r = loadProfile(join(dir, "nope.json"));
   assert.equal(r.profile, null);
-  assert.ok(r.error);
+  assert.equal(r.error, `No profile was found at ${join(dir, "nope.json")}; check the path or run /webrig:scan to create one.`);
+  assert.equal(loadProfile(dir).error, `The profile at ${dir} cannot be read; check that it is a readable file.`);
 });
 
 test("parseRef", () => {
@@ -102,7 +116,11 @@ test("filesForRef and filesForTier", (t) => {
   const api = tier.find((x) => x.repo.id === "api");
   assert.deepEqual(api.files, ["apps/web/c.ts"]);
   assert.ok(api.files.every((f) => f.startsWith("apps/web")));
-  assert.equal(filesForTier(w, "nothing").find((x) => x.repo.id === "api").files.length >= 5, true);
+  assert.deepEqual(tier.map((x) => x.repo.id), ["api"]);
+  assert.deepEqual(filesForTier(w, "nothing"), []);
+  const api2 = filesForTier(w, "api");
+  assert.deepEqual(api2.map((x) => x.repo.id), ["api"]);
+  assert.equal(api2[0].files.length >= 5, true);
 });
 
 test("isPlanned", (t) => {

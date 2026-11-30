@@ -284,9 +284,9 @@ function profileProblem(profile) {
 /** Short reason from a loadProfile error, without the profile path. */
 function loadReason(error) {
   const e = String(error ?? "");
-  if (/^Profile cannot be read/.test(e)) return "it cannot be read";
-  if (/the top level must be an object$/.test(e)) return e.replace(/^Profile is /, "");
-  const m = /^Profile is (not valid JSON at [^:]+)/.exec(e);
+  if (/^No profile was found|cannot be read/.test(e)) return "it cannot be read";
+  if (/^The profile is not a JSON object/.test(e)) return "it is not a JSON object";
+  const m = /^The profile is (not valid JSON(?: at line \d+, column \d+)?)/.exec(e);
   return m ? m[1] : "it is not valid JSON";
 }
 

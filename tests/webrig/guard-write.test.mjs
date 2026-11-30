@@ -176,7 +176,14 @@ test("a profile whose top level is not an object blocks with the full reason", (
   const { root } = repo(t, { ".claude/webrig.json": "[1]" });
   const r = guard(root, ...write(root, "src/z.ts", "x"));
   assert.equal(r.code, 2, r.stderr);
-  assert.match(r.stderr, /cannot be applied \(not valid JSON at line 1, column 1: the top level must be an object\)/);
+  assert.match(r.stderr, /cannot be applied \(it is not a JSON object\); fix it or run \/webrig:scan\./);
+});
+
+test("a profile with a JSON syntax error blocks with its line and column", (t) => {
+  const { root } = repo(t, { ".claude/webrig.json": "{\n  \"repos\": [],\n}" });
+  const r = guard(root, ...write(root, "src/z.ts", "x"));
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /cannot be applied \(not valid JSON at line 3, column 1\); fix it or run \/webrig:scan\./);
 });
 
 // ---------------------------------------------------------------- invariants
