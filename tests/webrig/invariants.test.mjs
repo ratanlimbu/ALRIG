@@ -8,7 +8,7 @@ import { openWorkspace } from "../../plugins/webrig/scripts/lib/profile.mjs";
 import {
   createResolver, buildImportGraph, findChain, parseImports, loadTypeScript,
 } from "../../plugins/webrig/scripts/lib/imports.mjs";
-import { runInvariants } from "../../plugins/webrig/scripts/invariants.mjs";
+import { runInvariants, commandFailureReason } from "../../plugins/webrig/scripts/invariants.mjs";
 
 // Secret-shaped values are built by concatenation; no test file holds a literal secret.
 const CONN = "Account" + "Key=" + "abcdefgh12345678";
@@ -175,6 +175,29 @@ test("invalid rules each give one profile.missing-key; valid rules still run", (
   assert.deepEqual(byId(res, "invariant.no-mock").map((r) => r.status), ["FAIL"]);
 });
 
+test("an invariant without source still runs and adds one profile.missing-key", (t) => {
+  const ws = workspace(t, { api: { "src/a.ts": "import \"redis\";\n" } });
+  const { source, ...noSource } = REDIS_BAN;
+  const res = run(ws, [{ ...noSource, allowedIn: [] }]);
+  assert.deepEqual(byId(res, "invariant.redis-iface").map((r) => [r.status, r.file]), [["FAIL", "src/a.ts"]]);
+  const missing = byId(res, "profile.missing-key");
+  assert.equal(missing.length, 1);
+  assert.equal(missing[0].status, "UNVERIFIED");
+  assert.equal(missing[0].file, null);
+  assert.match(missing[0].reason, /invariants\[0\]\.source/);
+});
+
+test("a module or client naming an unknown repo is profile.missing-key, not PASS", (t) => {
+  const ws = workspace(t, { api: { "src/a.ts": "export {};\n" } });
+  const res = run(ws, [
+    { id: "m", source: "D1", kind: "import-ban", module: "web:src/db.ts", allowedIn: [] },
+    { id: "c", source: "D2", kind: "call-ban", client: "web:src/host.ts", bannedIn: ["api:src/**"] },
+  ]);
+  assert.deepEqual(byId(res, "invariant.m"), []);
+  assert.deepEqual(byId(res, "invariant.c"), []);
+  assert.equal(byId(res, "profile.missing-key").length, 2);
+});
+
 // ---------------------------------------------------------------- command and call-budget
 
 test("command: exit 0 is PASS; exit 1 is FAIL with the last stderr line; a missing repo is UNVERIFIED", (t) => {
@@ -184,14 +207,25 @@ test("command: exit 0 is PASS; exit 1 is FAIL with the last stderr line; a missi
     { id: "ok", source: "D1", kind: "command", repo: "api", command: `${node} -e "process.exit(0)"` },
     { id: "bad", source: "D2", kind: "command", repo: "api",
       command: `${node} -e "console.error('first'); console.error('boom ${CONN}'); process.exit(1)"` },
-    { id: "nowhere", source: "D3", kind: "command", repo: "gone", command: `${node} -e "process.exit(0)"` },
+    { id: "nowhere", source: "D3", kind: "command", repo: "gone", command: `${node} -e "process.exit(0)" ${CONN}` },
   ];
   const res = run(ws, invariants);
   assert.deepEqual(byId(res, "invariant.ok").map((r) => [r.status, r.repo]), [["PASS", "api"]]);
   const bad = byId(res, "invariant.bad");
   assert.equal(bad[0].status, "FAIL");
   assert.equal(bad[0].reason, "boom [redacted]");
-  assert.equal(byId(res, "invariant.nowhere")[0].status, "UNVERIFIED");
+  const nowhere = byId(res, "invariant.nowhere")[0];
+  assert.equal(nowhere.status, "UNVERIFIED");
+  assert.ok(!nowhere.evidence.includes("abcdefgh12345678"), nowhere.evidence);
+});
+
+test("command: a timeout says so ahead of any output line", () => {
+  const reason = commandFailureReason({ status: null, error: Object.assign(new Error("t"), { code: "ETIMEDOUT" }),
+    stdout: "", stderr: "partial output\n" });
+  assert.match(reason, /^The command timed out/);
+  assert.match(reason, /partial output/);
+  assert.equal(commandFailureReason({ status: 1, stdout: "out\n", stderr: "a\n\nlast\n" }), "last");
+  assert.equal(commandFailureReason({ status: 1, stdout: "only out\n", stderr: "" }), "only out");
 });
 
 test("call-budget: with a command it runs it; with command null it needs review; review is not emitted", (t) => {

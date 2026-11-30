@@ -144,19 +144,33 @@ const isRef = (v) => {
 
 /**
  * Problems with the profile's invariants and forbidden entries (design section 5.5), one short
- * phrase each, such as `forbidden[2].pattern is not a valid regular expression`; [] when every
- * rule can be applied.
- * @returns {string[]}
+ * phrase each, such as `forbidden[2].pattern is not a valid regular expression`. Blocking
+ * problems mean the rule cannot be applied; advisory ones (a missing `source`) do not stop it,
+ * since WEBRIG never refuses to run over a missing key (section 9.1).
+ * @returns {{ blocking: string[], advisory: string[] }}
  */
 export function validateRules(profile) {
   const problems = [];
+  const advisory = [];
+  const repoIds = Array.isArray(profile?.repos) ? new Set(profile.repos.map((r) => r?.id)) : null;
+  /** A module or client written as repoId:path (a "/" after the colon, not node:) whose repo is not profiled. */
+  const unknownRepo = (v) => {
+    if (!repoIds || !nonEmptyString(v)) return false;
+    const i = v.indexOf(":");
+    if (i <= 0) return false;
+    const id = v.slice(0, i);
+    return id !== "node" && v.slice(i + 1).includes("/") && isRef(v) && !repoIds.has(id);
+  };
   const at = (where, key) => `${where}.${key}`;
   const needString = (e, where, key) => {
     if (!nonEmptyString(e[key])) problems.push(`${at(where, key)} must be a non-empty string`);
   };
   const needPattern = (e, where) => {
     if (!nonEmptyString(e.pattern)) return problems.push(`${at(where, "pattern")} must be a non-empty string`);
-    try { new RegExp(e.pattern, "g"); } catch { problems.push(`${at(where, "pattern")} is not a valid regular expression`); }
+    let re;
+    try { re = new RegExp(e.pattern); } catch { return problems.push(`${at(where, "pattern")} is not a valid regular expression`); }
+    // A pattern that matches empty text matches everywhere, so it cannot mean what it says.
+    if (re.test("")) problems.push(`${at(where, "pattern")} matches empty text`);
   };
   const needList = (e, where, key, { optional = false, refs = false } = {}) => {
     const v = e[key];
@@ -174,18 +188,20 @@ export function validateRules(profile) {
     const where = `invariants[${i}]`;
     if (!isObj(inv)) return problems.push(`${where} must be an object`);
     needString(inv, where, "id");
-    needString(inv, where, "source");
+    if (!nonEmptyString(inv.source)) advisory.push(`${at(where, "source")} must be a non-empty string`);
     if (!INVARIANT_KINDS.includes(inv.kind)) {
       return problems.push(`${at(where, "kind")} must be one of ${INVARIANT_KINDS.join(", ")}`);
     }
     switch (inv.kind) {
       case "import-ban":
         needString(inv, where, "module");
+        if (unknownRepo(inv.module)) problems.push(`${at(where, "module")} names an unknown repo`);
         needList(inv, where, "allowedIn", { refs: true });
         break;
       case "call-ban":
         if (!nonEmptyString(inv.client)) problems.push(`${at(where, "client")} must be a non-empty string`);
         else if (!isRef(inv.client)) problems.push(`${at(where, "client")} must be written as repoId:path`);
+        else if (unknownRepo(inv.client)) problems.push(`${at(where, "client")} names an unknown repo`);
         needList(inv, where, "bannedIn", { refs: true });
         break;
       case "pattern-ban":
@@ -222,5 +238,5 @@ export function validateRules(profile) {
     needPattern(f, where);
     needList(f, where, "in");
   });
-  return problems;
+  return { blocking: problems, advisory };
 }

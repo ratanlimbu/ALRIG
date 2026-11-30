@@ -182,18 +182,26 @@ function moduleKeys(modulePath) {
  * shared resolver (relative paths and tsconfig `paths`, never TypeScript itself on this path),
  * a package by its name or a subpath of it.
  */
-function makeMatcher(ws, target, module, resolverOf) {
+function makeMatcher(ws, target, module, resolverOf, repoRoot) {
   const modulePath = module.includes(":") ? refPath(ws, module) : null;
-  if (modulePath) return pathMatcher(target, modulePath, resolverOf);
+  if (modulePath) return pathMatcher(target, modulePath, resolverOf, repoRoot);
   return (spec) => spec === module || spec.startsWith(module + "/");
 }
 
-function pathMatcher(target, modulePath, resolverOf) {
+/**
+ * The disk resolver first; when it finds no file (the module may not exist yet), the same
+ * candidates (extensions, /index, .js to .ts, tsconfig paths and baseUrl) probed against the
+ * module's own keys, with no disk access.
+ */
+function pathMatcher(target, modulePath, resolverOf, repoRoot) {
   const keys = moduleKeys(modulePath);
   const resolveSpec = resolverOf();
+  let byKeys = null;
   return (spec) => {
     const t = resolveSpec(spec, target);
-    return t.kind === "file" && keys.has(keyOf(t.path));
+    if (t.kind === "file") return keys.has(keyOf(t.path));
+    byKeys ??= createResolver(repoRoot, null, { isFile: (p) => keys.has(keyOf(p)) });
+    return byKeys(spec, target).kind === "file";
   };
 }
 
@@ -229,14 +237,14 @@ function profileDecision(ws, target, before, after) {
       }
     } else if (inv.kind === "import-ban" && source && nonEmpty(inv.module)) {
       if (inScope(inv.allowedIn, repo, rel, { tiers: false })) continue;
-      const hit = makeMatcher(ws, target, inv.module, resolverOf);
+      const hit = makeMatcher(ws, target, inv.module, resolverOf, real(repo.root));
       const { before: b, after: a } = importsOf();
       if (a.some(hit) && !b.some(hit)) return { block: true, message: importBanText(inv) };
     } else if (inv.kind === "call-ban" && source && nonEmpty(inv.client)) {
       if (!inScope(inv.bannedIn, repo, rel, { tiers: false })) continue;
       const clientPath = refPath(ws, inv.client);
       if (!clientPath) continue;
-      const hit = pathMatcher(target, clientPath, resolverOf);
+      const hit = pathMatcher(target, clientPath, resolverOf, real(repo.root));
       const { before: b, after: a } = importsOf();
       if (a.some(hit) && !b.some(hit)) return { block: true, message: callBanText(inv) };
     }
@@ -263,8 +271,9 @@ function profileProblem(profile) {
       if (r.tierPaths !== undefined && !isObj(r.tierPaths)) return `repos[${i}].tierPaths must be an object`;
     }
   }
-  const rules = validateRules(profile);
-  if (rules.length) return rules[0];
+  // Advisory problems (a missing source) never stop a rule, so they never block (section 9.1).
+  const { blocking } = validateRules(profile);
+  if (blocking.length) return blocking[0];
   if (!isObj(profile.secrets)) return "secrets must be an object";
   if (profile.secrets.files !== undefined && profile.secrets.files !== null && !Array.isArray(profile.secrets.files)) {
     return "secrets.files must be a list";

@@ -158,6 +158,7 @@ test("listRepoFiles returns a copy and omits tracked files deleted from disk", (
 
 test("validateRules: a well-formed rule set has no problems", () => {
   const profile = {
+    repos: [{ id: "api", path: "." }],
     invariants: [
       { id: "a", source: "D1", kind: "import-ban", module: "redis", allowedIn: ["api:src/x.ts"] },
       { id: "b", source: "D2", kind: "call-ban", client: "api:src/c.ts", bannedIn: ["api:src/m/**"] },
@@ -165,34 +166,43 @@ test("validateRules: a well-formed rule set has no problems", () => {
       { id: "d", source: "D4", kind: "call-budget", plane: "host", perRequest: 0, command: null },
       { id: "e", source: "D5", kind: "review", rule: "Headers only select." },
       { id: "f", source: "D6", kind: "command", repo: "api", command: "npm test" },
+      { id: "h", source: "D7", kind: "import-ban", module: "node:fs/promises", allowedIn: [] },
     ],
     forbidden: [{ id: "g", rule: "No host.", pattern: "host\.com", in: ["spa"] }],
   };
-  assert.deepEqual(validateRules(profile), []);
-  assert.deepEqual(validateRules({ invariants: [], forbidden: [] }), []);
+  assert.deepEqual(validateRules(profile), { blocking: [], advisory: [] });
+  assert.deepEqual(validateRules({ invariants: [], forbidden: [] }), { blocking: [], advisory: [] });
 });
 
-test("validateRules names each malformed key", () => {
-  const problems = validateRules({
+test("validateRules names each malformed key; a missing source is advisory", () => {
+  const { blocking, advisory } = validateRules({
+    repos: [{ id: "api", path: "." }],
     invariants: [
       { id: "a", source: "D1", kind: "import-ban", module: 5, allowedIn: [] },
       { id: "b", kind: "pattern-ban", pattern: "([", in: ["spa"] },
       { id: "c", source: "D3", kind: "bogus" },
       { id: "d", source: "D4", kind: "call-ban", client: "no-repo", bannedIn: "api:x" },
       { id: "e", source: "D5", kind: "command", command: "x" },
+      { id: "i", source: "D6", kind: "pattern-ban", pattern: "q*", in: ["spa"] },
+      { id: "j", source: "D7", kind: "import-ban", module: "web:src/db.ts", allowedIn: [] },
+      { id: "k", source: "D8", kind: "call-ban", client: "web:src/host.ts", bannedIn: [] },
     ],
     forbidden: [{ rule: "r", pattern: "x", in: ["spa"] }, { id: "f", rule: "r", pattern: "(", in: ["spa"] }],
   });
   for (const want of [
     "invariants[0].module must be a non-empty string",
-    "invariants[1].source must be a non-empty string",
     "invariants[1].pattern is not a valid regular expression",
     "invariants[3].client must be written as repoId:path",
     "invariants[3].bannedIn must be a list of strings",
     "invariants[4].repo must be a non-empty string",
+    "invariants[5].pattern matches empty text",
+    "invariants[6].module names an unknown repo",
+    "invariants[7].client names an unknown repo",
     "forbidden[0].id must be a non-empty string",
     "forbidden[1].pattern is not a valid regular expression",
-  ]) assert.ok(problems.includes(want), `${want} not in ${JSON.stringify(problems)}`);
-  assert.ok(problems.some((p) => p.startsWith("invariants[2].kind must be one of")));
-  assert.deepEqual(validateRules({ invariants: {}, forbidden: [] }), ["invariants must be a list"]);
+  ]) assert.ok(blocking.includes(want), `${want} not in ${JSON.stringify(blocking)}`);
+  assert.ok(blocking.some((p) => p.startsWith("invariants[2].kind must be one of")));
+  assert.deepEqual(advisory, ["invariants[1].source must be a non-empty string"]);
+  assert.ok(!blocking.some((p) => p.includes(".source")));
+  assert.deepEqual(validateRules({ invariants: {}, forbidden: [] }).blocking, ["invariants must be a list"]);
 });

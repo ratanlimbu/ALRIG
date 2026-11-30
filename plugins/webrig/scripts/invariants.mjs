@@ -13,7 +13,8 @@ import { buildImportGraph, findChain, loadTypeScript, isRelativeSpecifier, probe
 
 /** @typedef {import("./lib/profile.mjs").Workspace} Workspace */
 
-const COMMAND_TIMEOUT_MS = 10 * 60 * 1000;
+const COMMAND_TIMEOUT_MINUTES = 10;
+const COMMAND_TIMEOUT_MS = COMMAND_TIMEOUT_MINUTES * 60 * 1000;
 const MAX_REASON = 200;
 const MAX_EVIDENCE = 300;
 const ci = defaultCaseInsensitive();
@@ -138,7 +139,7 @@ function readPackageName(root) {
   const text = readText(join(root, "package.json"));
   if (text === null) return null;
   try {
-    const name = JSON.parse(text.replace(/^﻿/, "")).name;
+    const name = JSON.parse(text.replace(/^\uFEFF/, "")).name;
     return isStr(name) ? name : null;
   } catch {
     return null;
@@ -154,7 +155,7 @@ function packageEntry(repo, subpath, byKey) {
     bases.push(join(repo.root, ...sub.split("/")), join(repo.root, "src", ...sub.split("/")));
   } else {
     let pkg = {};
-    try { pkg = JSON.parse((readText(join(repo.root, "package.json")) ?? "{}").replace(/^﻿/, "")); } catch { pkg = {}; }
+    try { pkg = JSON.parse((readText(join(repo.root, "package.json")) ?? "{}").replace(/^\uFEFF/, "")); } catch { pkg = {}; }
     const dot = pkg.exports && typeof pkg.exports === "object" ? pkg.exports["."] : pkg.exports;
     for (const field of [pkg.types, pkg.typings, pkg.source, pkg.module, pkg.main, typeof dot === "string" ? dot : null]) {
       if (isStr(field)) bases.push(join(repo.root, ...field.split("/")));
@@ -334,25 +335,38 @@ function lastLine(text) {
 function runCommand(ws, inv) {
   const id = `invariant.${inv.id}`;
   const { id: repoId, repo } = commandRepo(ws, inv.repo);
-  if (!repo || !repo.exists) return [result(id, "UNVERIFIED", "target missing", { repo: repoId, evidence: inv.command })];
+  if (!repo || !repo.exists) {
+    return [result(id, "UNVERIFIED", "target missing", { repo: repoId, evidence: redact(inv.command) })];
+  }
   const r = spawnSync(inv.command, { cwd: repo.root, shell: true, timeout: COMMAND_TIMEOUT_MS, encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024, windowsHide: true });
   if (!r.error && r.status === 0) return [result(id, "PASS", "The command exits 0.", { repo: repo.id })];
-  let reason = lastLine(r.stderr) || lastLine(r.stdout);
-  if (!reason) {
-    reason = r.error?.code === "ETIMEDOUT"
-      ? "The command did not finish within 10 minutes."
-      : r.error ? `The command could not run (${r.error.code ?? r.error.message}).` : `The command exits ${r.status ?? r.signal}.`;
+  return [result(id, "FAIL", commandFailureReason(r), { repo: repo.id })];
+}
+
+/**
+ * FAIL reason from a spawnSync result: the last non-empty stderr line (else stdout), redacted and
+ * clipped; a timeout says so first.
+ */
+export function commandFailureReason(r) {
+  const out = lastLine(r.stderr) || lastLine(r.stdout);
+  let reason;
+  if (r.error?.code === "ETIMEDOUT") {
+    reason = `The command timed out after ${COMMAND_TIMEOUT_MINUTES} minutes${out ? `: ${out}` : "."}`;
+  } else if (out) {
+    reason = out;
+  } else {
+    reason = r.error ? `The command could not run (${r.error.code ?? r.error.message}).` : `The command exits ${r.status ?? r.signal}.`;
   }
-  return [result(id, "FAIL", clip(redact(reason), MAX_REASON), { repo: repo.id })];
+  return clip(redact(reason), MAX_REASON);
 }
 
 // ---------------------------------------------------------------- entry
 
 /** Rule indexes with problems, first problem each: Map "invariants[0]" -> problem. */
-function problemsByRule(rules) {
+function problemsByRule(problems) {
   const out = new Map();
-  for (const problem of validateRules(rules)) {
+  for (const problem of problems) {
     const m = /^((?:invariants|forbidden)\[\d+\])/.exec(problem);
     const key = m ? m[1] : problem;
     if (!out.has(key)) out.set(key, problem);
@@ -371,10 +385,15 @@ function problemsByRule(rules) {
 export function runInvariants(ws, rules) {
   const invariants = rules?.invariants ?? [];
   const forbidden = rules?.forbidden ?? [];
-  const problems = problemsByRule({ invariants, forbidden });
+  const { blocking, advisory } = validateRules({ invariants, forbidden, repos: ws.profile?.repos });
+  const problems = problemsByRule(blocking);
   const results = [];
   for (const problem of problems.values()) {
     results.push(result("profile.missing-key", "UNVERIFIED", `The rule is not checked because ${problem}; fix it in the profile.`));
+  }
+  // Advisory: the rule still runs (section 9.1).
+  for (const problem of advisory) {
+    results.push(result("profile.missing-key", "UNVERIFIED", `The rule is checked, but ${problem}; add it to the profile.`));
   }
   const st = scanState(ws);
 

@@ -227,6 +227,28 @@ test("call-ban: a new relative import of the client in a banned path is blocked"
   assert.equal(guard(root, ...write(root, "src/other/b.ts", "import { h } from \"../bc/host-client\";\n")).code, 0);
 });
 
+test("call-ban: an import of a client not yet on disk is blocked, relative or through paths", (t) => {
+  const { root } = profiled(t, API([CALL_BAN]), {
+    "tsconfig.json": "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"src/*\"] } } }\n" });
+  assert.equal(guard(root, ...write(root, "src/modules/x.ts", "import { h } from '../bc/host-client';\n")).code, 2);
+  assert.equal(guard(root, ...write(root, "src/modules/y.ts", "import { h } from \"../bc/host-client.js\";\n")).code, 2);
+  assert.equal(guard(root, ...write(root, "src/modules/z.ts", "import { h } from \"@/bc/host-client\";\n")).code, 2);
+  assert.equal(guard(root, ...write(root, "src/modules/w.ts", "import { h } from \"../bc/other\";\n")).code, 0);
+});
+
+test("import-ban: a repoId:path module not yet on disk is blocked", (t) => {
+  const inv = { id: "store-only", source: "D18", kind: "import-ban", module: "api:src/store/db.ts", allowedIn: ["api:src/store/**"] };
+  const { root } = profiled(t, API([inv]));
+  assert.equal(guard(root, ...write(root, "src/web/a.ts", "import { db } from \"../store/db\";\n")).code, 2);
+  assert.equal(guard(root, ...write(root, "src/store/b.ts", "import { db } from \"./db\";\n")).code, 0);
+});
+
+test("an invariant without source does not block writes", (t) => {
+  const { root } = profiled(t, API([{ id: "judged", kind: "review", rule: "Headers only select." }]));
+  const r = guard(root, ...write(root, "src/a.ts", "export const a = 3;\n"));
+  assert.equal(r.code, 0, r.stderr);
+});
+
 test("call-ban: an import of the client through a tsconfig paths alias is blocked", (t) => {
   const { root } = profiled(t, API([CALL_BAN]), { "src/bc/host-client.ts": "export {};\n",
     "tsconfig.json": "{ // aliases\n \"compilerOptions\": { \"paths\": { \"@/*\": [\"src/*\"] } } }\n" });

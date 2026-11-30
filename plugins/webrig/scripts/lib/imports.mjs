@@ -177,12 +177,19 @@ export function packageName(spec) {
 
 const JS_TO_TS = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
 
-/** tsconfig.json as data (comments and trailing commas allowed), or null. */
+const tsconfigCache = new Map();
+
+/** tsconfig.json as data (comments and trailing commas allowed), or null; memoised per path. */
 function readTsconfig(path) {
+  if (!tsconfigCache.has(path)) tsconfigCache.set(path, parseTsconfig(path));
+  return tsconfigCache.get(path);
+}
+
+function parseTsconfig(path) {
   const text = readText(path);
   if (text === null) return null;
   try {
-    const code = blankNonCode(text.replace(/^﻿/, "")).replace(/,(\s*[}\]])/g, "$1");
+    const code = blankNonCode(text.replace(/^\uFEFF/, "")).replace(/,(\s*[}\]])/g, "$1");
     const data = JSON.parse(code);
     return data && typeof data === "object" ? data : null;
   } catch {
@@ -210,16 +217,16 @@ export function probeModule(base, isFile) {
   return null;
 }
 
-function fallbackResolver(repoRoot) {
+function fallbackResolver(repoRoot, fileTest) {
   const known = new Map();
-  const isFile = (p) => {
+  const isFile = fileTest ?? ((p) => {
     let v = known.get(p);
     if (v === undefined) {
       try { v = statSync(p).isFile(); } catch { v = false; }
       known.set(p, v);
     }
     return v;
-  };
+  });
 
   const config = readTsconfig(join(repoRoot, "tsconfig.json"));
   const options = config && config.compilerOptions && typeof config.compilerOptions === "object" ? config.compilerOptions : {};
@@ -303,11 +310,13 @@ function typeScriptResolver(repoRoot, ts, fallback) {
 /**
  * A module resolver for one repository: TypeScript's module resolution when `ts` is given (a name
  * it cannot resolve falls back), else extension probing plus tsconfig `paths` and `baseUrl`.
+ * `opts.isFile` replaces the disk check of the probing resolver, so a caller can resolve against
+ * a set of paths (files that do not exist yet) with no disk access.
  * @returns {(specifier: string, fromAbs: string) =>
  *   { kind: "file", path: string } | { kind: "package", name: string } | { kind: "unresolved" }}
  */
-export function createResolver(repoRoot, ts) {
-  const fallback = fallbackResolver(repoRoot);
+export function createResolver(repoRoot, ts, opts = {}) {
+  const fallback = fallbackResolver(repoRoot, typeof opts.isFile === "function" ? opts.isFile : null);
   return ts ? typeScriptResolver(repoRoot, ts, fallback) : fallback;
 }
 
