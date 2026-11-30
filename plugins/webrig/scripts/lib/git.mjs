@@ -78,8 +78,11 @@ function withTempIndex(root, fn) {
   }
 }
 
+// Fixed options so user git config (mnemonic prefixes, external diff, colour) cannot change parsing.
+const DIFF_OPTS = ["--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-color"];
+
 const nameStatus = (root, baseSha, env) =>
-  git(["diff", "-M", "--name-status", "-z", baseSha, "--", ...secretExcludePathspecs()], root, env);
+  git(["diff", ...DIFF_OPTS, "-M", "--name-status", "-z", baseSha, "--", ...secretExcludePathspecs()], root, env);
 
 /** Walks `--name-status -z` output: calls `cb(status, path, oldPath)` per entry. */
 function eachStatus(stdout, cb) {
@@ -135,7 +138,7 @@ function headPath(raw) {
 export function changedLines(root, baseSha) {
   const out = new Map();
   const { diff, ns } = withTempIndex(root, (env) => ({
-    diff: git(["diff", "-M", "-U0", "--no-color", "--no-ext-diff", baseSha, "--", ...secretExcludePathspecs()], root, env),
+    diff: git(["diff", ...DIFF_OPTS, "-M", "-U0", baseSha, "--", ...secretExcludePathspecs()], root, env),
     ns: nameStatus(root, baseSha, env),
   }));
   if (diff.code === 0) {

@@ -160,3 +160,17 @@ test("secret files are excluded case-insensitively", (t) => {
   assert.ok(!ch.has(".ENV"));
   assert.ok(ch.has("a.txt"));
 });
+
+test("re-indented finding on a changed line stays existing", () => {
+  const base = [r({ line: 10, evidence: "bad()" })];
+  const head = [r({ line: 10, evidence: "    bad()" })];
+  assert.equal(classify(head, base, ctx({ changed: chg("src/a.ts", new Set([10])) }))[0].new, false);
+});
+
+test("changedLines ignores diff.mnemonicPrefix", (t) => {
+  const root = tempDir("webrig-git-", t);
+  const sha = initRepo(root, { "a.txt": "1\n2\n" });
+  execFileSync("git", ["config", "diff.mnemonicPrefix", "true"], { cwd: root });
+  writeTree(root, { "a.txt": "1\nX\n" });
+  assert.deepEqual([...changedLines(root, sha).get("a.txt")], [2]);
+});

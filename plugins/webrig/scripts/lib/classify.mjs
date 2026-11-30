@@ -34,24 +34,29 @@ export function classify(head, base, ctx) {
   const headFull = assignFingerprints(head);
   const isNew = headFull.map(() => true);
   const unchanged = [];
+  const changedIdx = [];
   headFull.forEach((h, i) => {
     if (h.file == null) { isNew[i] = !take(noFileLeft, JSON.stringify([h.repo, h.id, h.status])); return; }
     const lines = ctx.changed?.get(h.repo)?.get(h.file);
     const changed = lines === null || (lines !== undefined && (h.line == null ? lines.size > 0 : lines.has(h.line)));
-    if (!changed) unchanged.push(i);
+    (changed ? changedIdx : unchanged).push(i);
   });
-  // Findings on changed lines stay new. On unchanged lines each base finding excuses at most
-  // one head finding: by fingerprint first, then by (repo, file, id).
-  const rest = [];
-  for (const i of unchanged) {
+  // Each base finding excuses at most one head finding. Three passes: fingerprint on unchanged
+  // lines, (repo, file, id) fallback on unchanged lines, then fingerprint on changed lines
+  // (a re-indented line keeps its fingerprint).
+  const byFingerprint = (i) => {
     const h = headFull[i];
     if ((fpLeft.get(h.fingerprint) ?? 0) > 0 && (locLeft.get(locKey(h)) ?? 0) > 0) {
       bump(fpLeft, h.fingerprint, -1);
       bump(locLeft, locKey(h), -1);
       isNew[i] = false;
-    } else rest.push(i);
-  }
+      return true;
+    }
+    return false;
+  };
+  const rest = unchanged.filter((i) => !byFingerprint(i));
   for (const i of rest) if (take(locLeft, locKey(headFull[i]))) isNew[i] = false;
+  for (const i of changedIdx) byFingerprint(i);
 
   return headFull.map((h, i) => ({ ...h, new: isNew[i], accepted: ctx.acceptedFingerprints.has(h.fingerprint) }));
 }
