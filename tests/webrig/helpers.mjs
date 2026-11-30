@@ -54,6 +54,8 @@ export function runNode(script, args = [], opts = {}) {
     input: opts.input,
     env: opts.env ? { ...process.env, ...opts.env } : process.env,
     encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
   });
-  return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  const stderr = (r.stderr ?? "") + (r.error ? `\n${r.error.message}` : "");
+  return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr };
 }

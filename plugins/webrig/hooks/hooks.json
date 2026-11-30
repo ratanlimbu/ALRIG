@@ -1,4 +1,18 @@
 {
-  "description": "WEBRIG hooks. None are registered yet.",
-  "hooks": {}
+  "description": "WEBRIG hooks: the read guard blocks secret files from Read, Grep and shell commands.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Grep|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs", "read"],
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
 }
