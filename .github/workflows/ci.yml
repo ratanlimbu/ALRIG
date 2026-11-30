@@ -106,3 +106,7 @@ jobs:
         run: node tests/webrig/lint.mjs
       - name: Tests
         run: node --test "tests/webrig/**/*.test.mjs"
+      # Guard time budgets run alone: concurrent test files skew the timings. A directory is not
+      # expanded to *.bench.mjs, so the file is named.
+      - name: Guard budget
+        run: node --test --test-concurrency=1 tests/webrig/budget/guard-budget.bench.mjs

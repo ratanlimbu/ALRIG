@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { tempDir, initRepo, runNode, PLUGIN, nodeStartupMedianMs, guardBudgetMs } from "./helpers.mjs";
+import { tempDir, initRepo, runNode, PLUGIN } from "./helpers.mjs";
 import { decideWrite } from "../../plugins/webrig/scripts/guard-write.mjs";
 
 const GUARD = join(PLUGIN, "scripts", "guard.mjs");
@@ -290,7 +290,7 @@ test("a profile whose repos cannot be applied blocks the write", (t) => {
   }
 });
 
-// ---------------------------------------------------------------- fail-safe and budget
+// ---------------------------------------------------------------- fail-safe (budget: tests/webrig/budget/)
 
 test("fail-safe: WEBRIG_TEST_THROW blocks a.ts through onFailure (exit 1) and .env with exit 2", (t) => {
   const { root } = repo(t);
@@ -307,24 +307,3 @@ test("decideWrite never throws on malformed input", () => {
   assert.equal(decideWrite({ cwd: process.cwd(), tool_name: "Write", tool_input: { file_path: 7 } }).block, false);
 });
 
-test("budget: an ordinary Edit in a profiled workspace stays within the start-up-relative guard budget warm (median of 3)", (t) => {
-  const invariants = [{ ...REDIS_BAN, allowedIn: ["app:src/shared-state/**"] },
-    { ...CALL_BAN, client: "app:src/bc/host-client.ts", bannedIn: ["app:src/modules/**"] }];
-  const { root } = profiled(t, { ...FORBIDDEN_PROFILE, invariants });
-  const env = { WEBRIG_GUARD_TIMING: "1" };
-  const args = edit(root, "src/a.ts", "export const a = 1;", "export const a = 2;");
-  guard(root, ...args, env);
-  const samples = [];
-  for (let i = 0; i < 3; i++) {
-    const r = guard(root, ...args, env);
-    assert.equal(r.code, 0, r.stderr);
-    const m = /guard-ms=([\d.]+)/.exec(r.stderr);
-    assert.ok(m, `no timing in: ${r.stderr}`);
-    samples.push(Number(m[1]));
-  }
-  const median = [...samples].sort((a, b) => a - b)[1];
-  const startup = nodeStartupMedianMs();
-  const budget = guardBudgetMs(startup);
-  assert.ok(median < budget,
-    `guard-ms samples ${samples.join(", ")}; node start-up median ${startup.toFixed(2)} ms; budget ${budget.toFixed(2)} ms`);
-});

@@ -138,6 +138,8 @@ export function isPlanned(ws, repoId, relPath) {
 export const INVARIANT_KINDS = ["import-ban", "call-ban", "pattern-ban", "call-budget", "review", "command"];
 
 const nonEmptyString = (v) => typeof v === "string" && v !== "";
+// Specifier protocols that look like repoId:path but name packages.
+const PROTOCOL_PREFIXES = new Set(["node", "jsr", "npm", "bun"]);
 const isRef = (v) => {
   try { parseRef(v); return true; } catch { return false; }
 };
@@ -153,13 +155,13 @@ export function validateRules(profile) {
   const problems = [];
   const advisory = [];
   const repoIds = Array.isArray(profile?.repos) ? new Set(profile.repos.map((r) => r?.id)) : null;
-  /** A module or client written as repoId:path (a "/" after the colon, not node:) whose repo is not profiled. */
+  /** A module or client written as repoId:path (a "/" after the colon, not a node:, jsr:, npm: or bun: specifier) whose repo is not profiled. */
   const unknownRepo = (v) => {
     if (!repoIds || !nonEmptyString(v)) return false;
     const i = v.indexOf(":");
     if (i <= 0) return false;
     const id = v.slice(0, i);
-    return id !== "node" && v.slice(i + 1).includes("/") && isRef(v) && !repoIds.has(id);
+    return !PROTOCOL_PREFIXES.has(id) && v.slice(i + 1).includes("/") && isRef(v) && !repoIds.has(id);
   };
   const at = (where, key) => `${where}.${key}`;
   const needString = (e, where, key) => {

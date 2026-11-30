@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { tempDir, writeTree, initRepo, commitAll, runNode, PLUGIN, nodeStartupMedianMs, guardBudgetMs } from "./helpers.mjs";
+import { tempDir, writeTree, initRepo, commitAll, runNode, PLUGIN } from "./helpers.mjs";
 import { decideRead } from "../../plugins/webrig/scripts/guard-read.mjs";
 
 const GUARD = join(PLUGIN, "scripts", "guard.mjs");
@@ -154,27 +154,6 @@ test("decideRead never throws on malformed input", () => {
   assert.equal(decideRead({ cwd: 5, tool_name: "Read", tool_input: { file_path: "a.ts" } }).block, false);
   assert.equal(decideRead(null).block, false);
   assert.equal(decideRead({ cwd: process.cwd(), tool_name: "Bash", tool_input: { command: 42 } }).block, false);
-});
-
-test("budget: guard's own work is within the start-up-relative budget warm (median of 3), Node start-up under a third of the timeout", (t) => {
-  const { root } = repo(t);
-  const env = { WEBRIG_GUARD_TIMING: "1" };
-  const input = { file_path: join(root, "src", "a.ts") };
-  guard(root, "Read", input, env);
-  const samples = [];
-  for (let i = 0; i < 3; i++) {
-    const r = guard(root, "Read", input, env);
-    assert.equal(r.code, 0, r.stderr);
-    const m = /guard-ms=([\d.]+)/.exec(r.stderr);
-    assert.ok(m, `no timing in: ${r.stderr}`);
-    samples.push(Number(m[1]));
-  }
-  const median = [...samples].sort((a, b) => a - b)[1];
-  const startup = nodeStartupMedianMs();
-  const budget = guardBudgetMs(startup);
-  assert.ok(median < budget,
-    `guard-ms samples ${samples.join(", ")}; node start-up median ${startup.toFixed(2)} ms; budget ${budget.toFixed(2)} ms`);
-  assert.ok(startup < 3334, `node start-up ${startup} ms`);
 });
 
 test("a negated Grep glob still covers a tracked secret file", (t) => {

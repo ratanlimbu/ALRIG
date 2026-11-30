@@ -187,6 +187,15 @@ test("an invariant without source still runs and adds one profile.missing-key", 
   assert.match(missing[0].reason, /invariants\[0\]\.source/);
 });
 
+test("a rule that is not checked gets no second, advisory source note", (t) => {
+  const ws = workspace(t, { api: { "src/a.ts": "export {};\n" } });
+  const res = run(ws, [{ id: "bad", kind: "pattern-ban", pattern: "([", in: ["api"] }]);
+  const missing = byId(res, "profile.missing-key");
+  assert.equal(missing.length, 1, JSON.stringify(missing));
+  assert.match(missing[0].reason, /invariants\[0\]\.pattern/);
+  assert.deepEqual(byId(res, "invariant.bad"), []);
+});
+
 test("a module or client naming an unknown repo is profile.missing-key, not PASS", (t) => {
   const ws = workspace(t, { api: { "src/a.ts": "export {};\n" } });
   const res = run(ws, [

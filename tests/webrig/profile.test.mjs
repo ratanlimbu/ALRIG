@@ -167,6 +167,8 @@ test("validateRules: a well-formed rule set has no problems", () => {
       { id: "e", source: "D5", kind: "review", rule: "Headers only select." },
       { id: "f", source: "D6", kind: "command", repo: "api", command: "npm test" },
       { id: "h", source: "D7", kind: "import-ban", module: "node:fs/promises", allowedIn: [] },
+      { id: "l", source: "D8", kind: "import-ban", module: "npm:lodash/fp", allowedIn: [] },
+      { id: "m", source: "D9", kind: "call-ban", client: "jsr:@std/path", bannedIn: [] },
     ],
     forbidden: [{ id: "g", rule: "No host.", pattern: "host\.com", in: ["spa"] }],
   };

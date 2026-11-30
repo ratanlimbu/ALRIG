@@ -393,6 +393,9 @@ export function runInvariants(ws, rules) {
   }
   // Advisory: the rule still runs (section 9.1).
   for (const problem of advisory) {
+    // A rule already reported as not checked gets no second note.
+    const rule = /^((?:invariants|forbidden)\[\d+\])/.exec(problem)?.[1];
+    if (rule && problems.has(rule)) continue;
     results.push(result("profile.missing-key", "UNVERIFIED", `The rule is checked, but ${problem}; add it to the profile.`));
   }
   const st = scanState(ws);
