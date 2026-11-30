@@ -1,0 +1,220 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { tempDir, initRepo, runNode, PLUGIN } from "./helpers.mjs";
+import { decideWrite } from "../../plugins/webrig/scripts/guard-write.mjs";
+
+const GUARD = join(PLUGIN, "scripts", "guard.mjs");
+// Secret-shaped names and values are built by concatenation; no test file holds a literal secret.
+const ENV = "." + "env";
+const ENV_EXAMPLE = ENV + ".example";
+const PRIVATE_KEY = "-----BEGIN " + "PRIVATE KEY-----\nMIIabc\n-----END " + "PRIVATE KEY-----\n";
+const CONN = "Account" + "Key=" + "abcdefgh12345678";
+const BC_HOST = "api.businesscentral" + ".dynamics.com";
+
+function guard(cwd, tool_name, tool_input, env = {}) {
+  const input = JSON.stringify({ cwd, tool_name, tool_input, hook_event_name: "PreToolUse" });
+  return runNode(GUARD, ["write"], { cwd, input, env: { CLAUDE_PLUGIN_DATA: join(cwd, "..", "cache"), ...env } });
+}
+
+function repo(t, files = {}) {
+  const ws = tempDir("wr-gw-", t);
+  const root = join(ws, "app");
+  initRepo(root, { "src/a.ts": "export const a = 1;\n", ...files });
+  return { ws, root };
+}
+
+function profiled(t, profile, files = {}) {
+  return repo(t, { ".claude/webrig.json": JSON.stringify({ schemaVersion: 1, ...profile }), ...files });
+}
+
+const write = (root, rel, content) => ["Write", { file_path: join(root, ...rel.split("/")), content }];
+const edit = (root, rel, old_string, new_string, extra = {}) =>
+  ["Edit", { file_path: join(root, ...rel.split("/")), old_string, new_string, ...extra }];
+
+// ---------------------------------------------------------------- secrets
+
+test("Write of a new file holding a private key is blocked and names the pattern, not the value", (t) => {
+  const { root } = repo(t);
+  const r = guard(root, ...write(root, "src/new.ts", "export const k = `" + PRIVATE_KEY + "`;\n"));
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /This edit writes a secret \(private-key\)\. Read it from configuration instead\./);
+  assert.doesNotMatch(r.stderr, /MIIabc/);
+});
+
+test("Edit that keeps an existing secret line and adds an unrelated line is allowed", (t) => {
+  const { root } = repo(t, { "src/cfg.ts": "export const c = \"" + CONN + "\";\nexport const x = 1;\n" });
+  const r = guard(root, ...edit(root, "src/cfg.ts", "export const x = 1;\n", "export const x = 1;\nexport const y = 2;\n"));
+  assert.equal(r.code, 0, r.stderr);
+});
+
+test("Edit that adds a second secret of the same kind is blocked", (t) => {
+  const { root } = repo(t, { "src/cfg.ts": "export const c = \"" + CONN + "\";\nexport const x = 1;\n" });
+  const r = guard(root, ...edit(root, "src/cfg.ts", "export const x = 1;", "export const x = \"" + CONN + "\";"));
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /connection-string-key/);
+});
+
+test("Edit with replace_all multiplies a secret and is blocked; old_string not found is allowed", (t) => {
+  const { root } = repo(t, { "src/b.ts": "const a = X;\nconst b = X;\n" });
+  const r = guard(root, ...edit(root, "src/b.ts", "X", "\"" + CONN + "\"", { replace_all: true }));
+  assert.equal(r.code, 2, r.stderr);
+  assert.equal(guard(root, ...edit(root, "src/b.ts", "missing", "\"" + CONN + "\"")).code, 0);
+});
+
+test("Write to .env is blocked; .env.example is allowed", (t) => {
+  const { root } = repo(t);
+  const r = guard(root, ...write(root, ENV, "A=1\n"));
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /\.env/);
+  assert.match(r.stderr, /secret file/);
+  assert.equal(guard(root, ...write(root, ENV_EXAMPLE, "A=\n")).code, 0);
+});
+
+test("NotebookEdit adding a private key to a cell is blocked", (t) => {
+  const { root } = repo(t, { "nb.ipynb": "{\"cells\": []}\n" });
+  const r = guard(root, "NotebookEdit", { notebook_path: join(root, "nb.ipynb"), new_source: PRIVATE_KEY });
+  assert.equal(r.code, 2, r.stderr);
+  assert.equal(guard(root, "NotebookEdit", { notebook_path: join(root, "nb.ipynb"), new_source: "x = 1" }).code, 0);
+});
+
+test("a .al file holding a private key is allowed", (t) => {
+  const { root } = repo(t);
+  assert.equal(guard(root, ...write(root, "al/Cod1.Codeunit.al", "// " + PRIVATE_KEY)).code, 0);
+});
+
+test("profile secrets.files block writes to a profiled secret file", (t) => {
+  const { root } = profiled(t, { repos: [{ id: "app", path: "." }], secrets: { files: ["config/*.secret.json"] } });
+  assert.equal(guard(root, ...write(root, "config/x.secret.json", "{}")).code, 2);
+  assert.equal(guard(root, ...write(root, "config/x.json", "{}")).code, 0);
+});
+
+// ---------------------------------------------------------------- forbidden
+
+const FORBIDDEN_PROFILE = {
+  repos: [{ id: "app", path: ".", tiers: ["spa", "api"], tierPaths: { spa: "apps/web", api: "apps/api" } }],
+  forbidden: [{ id: "no-bc-from-browser", rule: "The browser never calls Business Central.",
+    pattern: "api\\.businesscentral\\.dynamics\\.com", in: ["spa"] }],
+};
+
+test("forbidden pattern added in its tier is blocked; outside the tier it is allowed", (t) => {
+  const files = { "apps/web/x.ts": "export const u = 1;\n", "apps/api/x.ts": "export const u = 1;\n" };
+  const { root } = profiled(t, FORBIDDEN_PROFILE, files);
+  const add = (rel) => edit(root, rel, "export const u = 1;", "export const u = \"https://" + BC_HOST + "\";");
+  const r = guard(root, ...add("apps/web/x.ts"));
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /no-bc-from-browser/);
+  assert.equal(guard(root, ...add("apps/api/x.ts")).code, 0);
+});
+
+test("an existing forbidden match does not block an unrelated edit; a repoId:path scope works", (t) => {
+  const profile = { ...FORBIDDEN_PROFILE, forbidden: [{ ...FORBIDDEN_PROFILE.forbidden[0], in: ["app:apps/web/**"] }] };
+  const { root } = profiled(t, profile, { "apps/web/x.ts": "const u = \"" + BC_HOST + "\";\nconst v = 1;\n" });
+  assert.equal(guard(root, ...edit(root, "apps/web/x.ts", "const v = 1;", "const v = 2;")).code, 0);
+  assert.equal(guard(root, ...edit(root, "apps/web/x.ts", "const v = 1;", "const v = \"" + BC_HOST + "\";")).code, 2);
+});
+
+test("an invalid forbidden regex is skipped", (t) => {
+  const profile = { ...FORBIDDEN_PROFILE, forbidden: [{ id: "bad", pattern: "([", in: ["spa"] }] };
+  const { root } = profiled(t, profile, { "apps/web/x.ts": "x\n" });
+  assert.equal(guard(root, ...write(root, "apps/web/x.ts", "([\n")).code, 0);
+});
+
+// ---------------------------------------------------------------- invariants
+
+const API = (invariants) => ({ repos: [{ id: "api", path: ".", tiers: ["api"] }], invariants });
+const REDIS_BAN = { id: "shared-state-through-interface", source: "D17", kind: "import-ban",
+  module: "redis", allowedIn: ["api:src/shared-state/redis-store.ts"] };
+
+test("import-ban: a new import of the banned module outside allowedIn is blocked, inside it is allowed", (t) => {
+  const { root } = profiled(t, API([REDIS_BAN]), { "src/shared-state/redis-store.ts": "export {};\n" });
+  const line = "import { createClient } from \"redis/x\";\n";
+  const r = guard(root, ...write(root, "src/a.ts", line + "export const a = 1;\n"));
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /This edit adds an import of redis, which invariant shared-state-through-interface \(D17\) allows only in api:src\/shared-state\/redis-store\.ts\. Move the code there or change the invariant\./);
+  assert.equal(guard(root, ...write(root, "src/shared-state/redis-store.ts", line)).code, 0);
+  assert.equal(guard(root, ...write(root, "src/b.ts", "import x from \"redis-mock\";\n")).code, 0);
+});
+
+test("import-ban: an edit to a file that already imports the module, adding an unrelated line, is allowed", (t) => {
+  const { root } = profiled(t, API([REDIS_BAN]), { "src/old.ts": "import { createClient } from \"redis\";\nexport const a = 1;\n" });
+  assert.equal(guard(root, ...edit(root, "src/old.ts", "export const a = 1;", "export const a = 2;")).code, 0);
+});
+
+test("import-ban: a module given as repoId:path matches a relative import of that file", (t) => {
+  const inv = { id: "store-only", source: "D18", kind: "import-ban", module: "api:src/store/db.ts", allowedIn: ["api:src/store/**"] };
+  const { root } = profiled(t, API([inv]), { "src/store/db.ts": "export {};\n" });
+  assert.equal(guard(root, ...write(root, "src/web/a.ts", "import { db } from \"../store/db.js\";\n")).code, 2);
+  assert.equal(guard(root, ...write(root, "src/store/b.ts", "import { db } from \"./db\";\n")).code, 0);
+  assert.equal(guard(root, ...write(root, "src/web/c.ts", "import { x } from \"../store/other\";\n")).code, 0);
+});
+
+const CALL_BAN = { id: "no-control-plane-on-request-path", source: "D20", kind: "call-ban",
+  client: "api:src/bc/host-client.ts", bannedIn: ["api:src/modules/**"] };
+
+test("call-ban: a new relative import of the client in a banned path is blocked", (t) => {
+  const { root } = profiled(t, API([CALL_BAN]), { "src/bc/host-client.ts": "export {};\n", "src/modules/x/a.ts": "export const a = 1;\n" });
+  const r = guard(root, ...edit(root, "src/modules/x/a.ts", "export const a = 1;", "import \"../../bc/host-client\";\nexport const a = 1;"));
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /no-control-plane-on-request-path/);
+  assert.equal(guard(root, ...write(root, "src/modules/x/b.ts", "import { h } from \"../../bc/host-client.js\";\n")).code, 2);
+  assert.equal(guard(root, ...write(root, "src/other/b.ts", "import { h } from \"../bc/host-client\";\n")).code, 0);
+});
+
+test("pattern-ban honours in and exceptIn and judges only what the edit adds", (t) => {
+  const inv = { id: "no-mock", source: "R4", kind: "pattern-ban", pattern: "mockData", in: ["api:src/**"], exceptIn: ["api:src/test/**"] };
+  const { root } = profiled(t, API([inv]), { "src/old.ts": "const m = mockData;\nconst v = 1;\n" });
+  assert.equal(guard(root, ...write(root, "src/a.ts", "const m = mockData;\n")).code, 2);
+  assert.equal(guard(root, ...write(root, "src/test/a.ts", "const m = mockData;\n")).code, 0);
+  assert.equal(guard(root, ...edit(root, "src/old.ts", "const v = 1;", "const v = 2;")).code, 0);
+});
+
+test("a target outside every profiled repo gets only the secret rules", (t) => {
+  const { ws } = profiled(t, FORBIDDEN_PROFILE);
+  const other = join(ws, "other");
+  initRepo(other, { "apps/web/x.ts": "x\n" });
+  assert.equal(guard(other, ...write(other, "apps/web/x.ts", BC_HOST)).code, 0);
+  assert.equal(guard(other, ...write(other, "apps/web/y.ts", PRIVATE_KEY)).code, 2);
+});
+
+test("a profile with a JSON syntax error keeps the secret rules", (t) => {
+  const { root } = repo(t, { ".claude/webrig.json": "{ \"schemaVersion\": 1, " });
+  assert.equal(guard(root, ...write(root, "src/z.ts", PRIVATE_KEY)).code, 2);
+  assert.equal(guard(root, ...write(root, "src/z.ts", "x")).code, 0);
+});
+
+// ---------------------------------------------------------------- fail-safe and budget
+
+test("fail-safe: WEBRIG_TEST_THROW blocks a.ts through onFailure (exit 1) and .env with exit 2", (t) => {
+  const { root } = repo(t);
+  const env = { WEBRIG_TEST_THROW: "1" };
+  assert.equal(guard(root, ...write(root, "a.ts", "x"), env).code, 1);
+  const r = guard(root, ...write(root, ENV, "A=1"), env);
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /\.env/);
+});
+
+test("decideWrite never throws on malformed input", () => {
+  assert.equal(decideWrite(null).block, false);
+  assert.equal(decideWrite({ cwd: 5, tool_name: "Write", tool_input: { file_path: ENV } }).block, true);
+  assert.equal(decideWrite({ cwd: process.cwd(), tool_name: "Write", tool_input: { file_path: 7 } }).block, false);
+});
+
+test("budget: an ordinary Edit in a profiled workspace takes under 30 ms of guard work warm (median of 3)", (t) => {
+  const invariants = [{ ...REDIS_BAN, allowedIn: ["app:src/shared-state/**"] },
+    { ...CALL_BAN, client: "app:src/bc/host-client.ts", bannedIn: ["app:src/modules/**"] }];
+  const { root } = profiled(t, { ...FORBIDDEN_PROFILE, invariants });
+  const env = { WEBRIG_GUARD_TIMING: "1" };
+  const args = edit(root, "src/a.ts", "export const a = 1;", "export const a = 2;");
+  guard(root, ...args, env);
+  const samples = [];
+  for (let i = 0; i < 3; i++) {
+    const r = guard(root, ...args, env);
+    assert.equal(r.code, 0, r.stderr);
+    const m = /guard-ms=([\d.]+)/.exec(r.stderr);
+    assert.ok(m, `no timing in: ${r.stderr}`);
+    samples.push(Number(m[1]));
+  }
+  const median = [...samples].sort((a, b) => a - b)[1];
+  assert.ok(median < 30, `guard-ms samples ${samples.join(", ")}`);
+});

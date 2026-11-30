@@ -22,8 +22,9 @@ const inlineHit = () => {
   }
   return null;
 };
-const blockedText = (name) =>
-  `Reading ${name} is blocked because it is a secret file. Use .env.example for variable names.`;
+const blockedText = (name) => mode === "write"
+  ? `This edit writes to the secret file ${name}. Keep the value out of the repository and list the variable name in .env.example.`
+  : `Reading ${name} is blocked because it is a secret file. Use .env.example for variable names.`;
 
 function finish(code, message) {
   if (message) process.stderr.write(message + "\n");
