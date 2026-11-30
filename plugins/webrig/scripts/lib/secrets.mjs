@@ -1,6 +1,6 @@
 // Secret-file globs, secret text patterns and redaction. Node 22+, no dependencies.
-import { realpathSync } from "node:fs";
-import { posix } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { basename as pathBasename, dirname, join, posix, resolve } from "node:path";
 import { matchAny, matchGlob, toPosix, defaultCaseInsensitive } from "./glob.mjs";
 
 export const DEFAULT_SECRET_GLOBS = [
@@ -61,6 +61,25 @@ function isExtraSecret(path, extraGlobs, workspaceRoot) {
   return rel !== null && matchAny(extraGlobs, rel, { caseInsensitive: defaultCaseInsensitive() });
 }
 
+/**
+ * Real path of p; for a path that does not exist yet, the real path of its nearest existing
+ * ancestor plus the rest, so a new file under a symlinked or short-named directory resolves too.
+ * Never throws: returns the resolved path when nothing can be resolved.
+ */
+export function realPathOf(p) {
+  try {
+    const abs = resolve(String(p));
+    if (existsSync(abs)) {
+      try { return realpathSync.native(abs); } catch { return abs; }
+    }
+    const parent = dirname(abs);
+    if (parent === abs) return abs;
+    return join(realPathOf(parent), pathBasename(abs));
+  } catch {
+    return String(p);
+  }
+}
+
 /** True when the path, or what it resolves to, is a secret file. Never throws; fails closed. */
 export function isSecretPath(absPath, opts) {
   let byDefault = false;
@@ -70,9 +89,9 @@ export function isSecretPath(absPath, opts) {
     opts = opts ?? {};
     const candidates = [String(absPath)];
     try {
-      const real = realpathSync.native(String(absPath));
+      const real = realPathOf(String(absPath));
       if (real && real !== candidates[0]) candidates.push(real);
-    } catch { /* path does not exist or cannot be resolved */ }
+    } catch { /* cannot be resolved */ }
     let workspaceReal = null;
     if (opts.workspaceRoot) {
       try { workspaceReal = realpathSync.native(opts.workspaceRoot); } catch { /* ignore */ }

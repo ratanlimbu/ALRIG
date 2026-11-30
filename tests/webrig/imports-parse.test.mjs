@@ -40,9 +40,19 @@ test("specifiers inside line and block comments are ignored", () => {
   assert.deepEqual(parseImportsText(src), ["real"]);
 });
 
-test("a template-literal dynamic import is ignored", () => {
-  const src = "const name = 'x';\nconst m = await import(`./plugins/${name}`);\nconst n = await import(`fixed`);";
+test("a template-literal dynamic import with a substitution is ignored", () => {
+  const src = "const name = 'x';\nconst m = await import(`./plugins/${name}`);\nrequire(`./a/${name}`);";
   assert.deepEqual(parseImportsText(src), []);
+});
+
+test("a template literal with no substitution is a static specifier", () => {
+  const src = "const r = require(`redis`);\nconst m = await import(`./m.js`);";
+  assert.deepEqual(parseImportsText(src), ["redis", "./m.js"]);
+});
+
+test("a multi-line template literal is not code", () => {
+  const src = "const doc = `\nimport a from \"inside\";\n`;\nimport b from \"outside\";";
+  assert.deepEqual(parseImportsText(src), ["outside"]);
 });
 
 test("comment markers inside strings and regex literals do not hide imports", () => {

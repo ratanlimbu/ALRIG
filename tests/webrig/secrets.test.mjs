@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { symlinkSync } from "node:fs";
+import { rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import {
   DEFAULT_SECRET_GLOBS, SECRET_EXCEPTIONS, SECRET_PATTERNS, INLINE_SECRET_REGEXES,
@@ -137,4 +137,16 @@ test("redact handles two distinct ranges and a partial overlap", () => {
   const mixed = "Pass" + "word=" + "z".repeat(10) + "!" + jwt;
   const out = redact("[" + mixed + "]");
   assert.ok(!/z{4}|a{4}|b{4}|c{4}/.test(out));
+});
+
+test("a file not yet created under a linked directory matches an extra glob through the real path", (t) => {
+  const ws = tempDir("webrig-sec-", t);
+  writeTree(ws, { "deploy/keep.txt": "" });
+  const link = ws + "-link";
+  try { symlinkSync(join(ws, "deploy"), link, process.platform === "win32" ? "junction" : "dir"); }
+  catch (e) { if (e.code === "EPERM") return t.skip("symlink not permitted"); throw e; }
+  t.after(() => { try { rmSync(link, { recursive: false, force: true }); } catch { /* ignore */ } });
+  const o = { extraGlobs: ["deploy/*.secret.json"], workspaceRoot: ws };
+  assert.ok(isSecretPath(join(link, "new.secret.json"), o));
+  assert.ok(!isSecretPath(join(link, "new.json"), o));
 });

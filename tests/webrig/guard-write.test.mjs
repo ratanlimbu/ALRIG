@@ -55,11 +55,11 @@ test("Edit that adds a second secret of the same kind is blocked", (t) => {
   assert.match(r.stderr, /connection-string-key/);
 });
 
-test("Edit with replace_all multiplies a secret and is blocked; old_string not found is allowed", (t) => {
+test("Edit with replace_all multiplies a secret and is blocked", (t) => {
   const { root } = repo(t, { "src/b.ts": "const a = X;\nconst b = X;\n" });
   const r = guard(root, ...edit(root, "src/b.ts", "X", "\"" + CONN + "\"", { replace_all: true }));
   assert.equal(r.code, 2, r.stderr);
-  assert.equal(guard(root, ...edit(root, "src/b.ts", "missing", "\"" + CONN + "\"")).code, 0);
+  assert.equal(guard(root, ...edit(root, "src/b.ts", "missing", "const c = 3;")).code, 0);
 });
 
 test("Write to .env is blocked; .env.example is allowed", (t) => {
@@ -87,6 +87,47 @@ test("profile secrets.files block writes to a profiled secret file", (t) => {
   const { root } = profiled(t, { repos: [{ id: "app", path: "." }], secrets: { files: ["config/*.secret.json"] } });
   assert.equal(guard(root, ...write(root, "config/x.secret.json", "{}")).code, 2);
   assert.equal(guard(root, ...write(root, "config/x.json", "{}")).code, 0);
+});
+
+test("replacing one secret value with another is blocked, by Write and by Edit", (t) => {
+  const v1 = CONN;
+  const v2 = "Account" + "Key=" + "zyxwvuts87654321";
+  const { root } = repo(t, { "src/cfg.ts": "export const c = \"" + v1 + "\";\nexport const x = 1;\n" });
+  const w = guard(root, ...write(root, "src/cfg.ts", "export const c = \"" + v2 + "\";\nexport const x = 1;\n"));
+  assert.equal(w.code, 2, w.stderr);
+  assert.doesNotMatch(w.stderr, /zyxwvuts|abcdefgh/);
+  assert.equal(guard(root, ...edit(root, "src/cfg.ts", v1, v2)).code, 2);
+  assert.equal(guard(root, ...write(root, "src/cfg.ts", "export const c = \"" + v1 + "\";\nexport const x = 2;\n")).code, 0);
+});
+
+test("NotebookEdit takes its path from notebook_path", (t) => {
+  const { root } = repo(t);
+  const r = guard(root, "NotebookEdit", { file_path: join(root, "nb.ipynb"), notebook_path: join(root, ENV), new_source: "x" });
+  assert.equal(r.code, 2, r.stderr);
+});
+
+// ---------------------------------------------------------------- CRLF
+
+const CRLF_FILE = "export const a = 1;\r\nexport const b = 2;\r\n";
+const CRLF_OLD = "export const a = 1;\nexport const b = 2;";
+
+test("a multi-line Edit on a CRLF file is judged on the LF-normalised text", (t) => {
+  const profile = { ...FORBIDDEN_PROFILE, repos: [{ ...FORBIDDEN_PROFILE.repos[0], tiers: ["spa"], tierPaths: { spa: "src" } }],
+    invariants: [{ ...REDIS_BAN, allowedIn: ["app:src/shared-state/**"] }] };
+  const { root } = profiled(t, profile, { "src/c.ts": CRLF_FILE });
+  const add = (text) => edit(root, "src/c.ts", CRLF_OLD, text + "\n" + CRLF_OLD);
+  assert.equal(guard(root, ...add("const k = `" + PRIVATE_KEY + "`;")).code, 2);
+  const f = guard(root, ...add("const u = \"" + BC_HOST + "\";"));
+  assert.equal(f.code, 2, f.stderr);
+  assert.match(f.stderr, /no-bc-from-browser/);
+  assert.equal(guard(root, ...add("import { createClient } from \"redis\";")).code, 2);
+  assert.equal(guard(root, ...add("const z = 3;")).code, 0);
+});
+
+test("an Edit whose old_string is not found is judged as if new_string were appended", (t) => {
+  const { root } = repo(t);
+  assert.equal(guard(root, ...edit(root, "src/a.ts", "not in the file", PRIVATE_KEY)).code, 2);
+  assert.equal(guard(root, ...edit(root, "src/a.ts", "not in the file", "const z = 3;")).code, 0);
 });
 
 // ---------------------------------------------------------------- forbidden
@@ -136,6 +177,13 @@ test("import-ban: a new import of the banned module outside allowedIn is blocked
   assert.equal(guard(root, ...write(root, "src/b.ts", "import x from \"redis-mock\";\n")).code, 0);
 });
 
+test("import-ban with no allowedIn says the module is allowed nowhere", (t) => {
+  const { root } = profiled(t, API([{ ...REDIS_BAN, allowedIn: [] }]));
+  const r = guard(root, ...write(root, "src/a.ts", "import \"redis\";\n"));
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /allows it nowhere\. Remove the import or change the invariant\./);
+});
+
 test("import-ban: an edit to a file that already imports the module, adding an unrelated line, is allowed", (t) => {
   const { root } = profiled(t, API([REDIS_BAN]), { "src/old.ts": "import { createClient } from \"redis\";\nexport const a = 1;\n" });
   assert.equal(guard(root, ...edit(root, "src/old.ts", "export const a = 1;", "export const a = 2;")).code, 0);
@@ -177,10 +225,22 @@ test("a target outside every profiled repo gets only the secret rules", (t) => {
   assert.equal(guard(other, ...write(other, "apps/web/y.ts", PRIVATE_KEY)).code, 2);
 });
 
-test("a profile with a JSON syntax error keeps the secret rules", (t) => {
+test("an unparseable profile blocks every write except to the profile itself", (t) => {
   const { root } = repo(t, { ".claude/webrig.json": "{ \"schemaVersion\": 1, " });
   assert.equal(guard(root, ...write(root, "src/z.ts", PRIVATE_KEY)).code, 2);
-  assert.equal(guard(root, ...write(root, "src/z.ts", "x")).code, 0);
+  const r = guard(root, ...write(root, "src/z.ts", "x"));
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /The WEBRIG profile .*webrig\.json cannot be applied \(.+\); fix it or run \/webrig:scan\./);
+  assert.equal(guard(root, ...write(root, ".claude/webrig.json", "{ \"schemaVersion\": 1 }")).code, 0);
+});
+
+test("a profile whose repos cannot be applied blocks the write", (t) => {
+  for (const repos of [{ api: { path: "." } }, [{ id: "api", path: 5 }]]) {
+    const { root } = profiled(t, { repos, invariants: [REDIS_BAN] });
+    const r = guard(root, ...write(root, "src/a.ts", "import { createClient } from \"redis\";\n"));
+    assert.equal(r.code, 2, r.stderr);
+    assert.match(r.stderr, /cannot be applied/);
+  }
 });
 
 // ---------------------------------------------------------------- fail-safe and budget

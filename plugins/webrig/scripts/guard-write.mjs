@@ -1,10 +1,10 @@
 // Write guard rules (design sections 16 and 23.8): Edit, Write and NotebookEdit. Node 22+, no dependencies.
 // It judges only what the edit introduces: a violation already in the file never blocks an unrelated edit.
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, join, relative, resolve, isAbsolute } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, join, resolve, isAbsolute } from "node:path";
 import { findProfile } from "./lib/lookup.mjs";
 import { loadProfile, openWorkspace, parseRef } from "./lib/profile.mjs";
-import { findSecrets, isSecretPath, INLINE_SECRET_REGEXES } from "./lib/secrets.mjs";
+import { SECRET_PATTERNS, isSecretPath, realPathOf, INLINE_SECRET_REGEXES } from "./lib/secrets.mjs";
 import { defaultCaseInsensitive, matchGlob, toPosix } from "./lib/glob.mjs";
 import { SOURCE_EXTENSIONS, isSourceFile } from "./lib/files.mjs";
 import { parseImportsText } from "./lib/imports.mjs";
@@ -27,8 +27,14 @@ const forbiddenText = (f, where) =>
   `This edit adds text that forbidden rule ${f.id} bans in ${where}. Remove it or change the rule.`;
 const patternBanText = (inv, where) =>
   `This edit adds text that invariant ${withSource(inv)} bans in ${where}. Remove it or change the invariant.`;
-const importBanText = (inv) =>
-  `This edit adds an import of ${inv.module}, which invariant ${withSource(inv)} allows only in ${asList(inv.allowedIn).join(", ")}. Move the code there or change the invariant.`;
+const importBanText = (inv) => {
+  const allowed = asList(inv.allowedIn);
+  return allowed.length
+    ? `This edit adds an import of ${inv.module}, which invariant ${withSource(inv)} allows only in ${allowed.join(", ")}. Move the code there or change the invariant.`
+    : `This edit adds an import of ${inv.module}, which invariant ${withSource(inv)} allows it nowhere. Remove the import or change the invariant.`;
+};
+const profileText = (path, reason) =>
+  `The WEBRIG profile ${path} cannot be applied (${reason}); fix it or run /webrig:scan.`;
 const callBanText = (inv) =>
   `This edit adds an import of ${inv.client}, which invariant ${withSource(inv)} bans in ${asList(inv.bannedIn).join(", ")}. Make the call outside those paths or change the invariant.`;
 
@@ -36,17 +42,9 @@ function real(p) {
   try { return realpathSync.native(p); } catch { return resolve(p); }
 }
 
-/** Real path of the nearest existing ancestor plus the non-existing remainder. */
-function realish(p) {
-  const abs = resolve(p);
-  if (existsSync(abs)) return real(abs);
-  const parent = dirname(abs);
-  if (parent === abs) return abs;
-  return join(realish(parent), basename(abs));
-}
-
+/** Current file text with line endings normalised to LF (Edit matches old_string that way); "" when absent. */
 function readBefore(abs) {
-  try { return readFileSync(abs, "utf8"); } catch { return ""; }
+  try { return readFileSync(abs, "utf8").replace(/\r\n/g, "\n"); } catch { return ""; }
 }
 
 /** The file text after the tool call, from the text before it. */
@@ -71,27 +69,38 @@ function afterOf(tool, ti, before) {
 function applyEdit(text, e) {
   const { old_string: oldS, new_string: newS } = e;
   if (typeof oldS !== "string" || typeof newS !== "string") return text;
-  // An empty old_string creates a file; on an existing file the tool refuses it.
-  if (oldS === "") return text === "" ? newS : text;
-  const at = text.indexOf(oldS);
-  // Not found: the tool will fail, so nothing is introduced.
-  if (at < 0) return text;
+  // An empty old_string creates a file.
+  if (oldS === "" && text === "") return newS;
+  const at = oldS === "" ? -1 : text.indexOf(oldS);
+  // Not found: the tool may still match in a way this guard cannot see, so fail closed and judge
+  // new_string as if it were appended.
+  if (at < 0) return text + "\n" + newS;
   if (e.replace_all === true) return text.split(oldS).join(newS);
   return text.slice(0, at) + newS + text.slice(at + oldS.length);
 }
 
-function secretCounts(text) {
+/** Multiset of secret matches, keyed by pattern id and matched text. Kept in memory only. */
+function secretMatches(text) {
   const counts = new Map();
-  for (const { id } of findSecrets(text)) counts.set(id, (counts.get(id) ?? 0) + 1);
+  for (const { id, regex } of SECRET_PATTERNS) {
+    const flags = regex.flags.includes("g") ? regex.flags : regex.flags + "g";
+    for (const m of text.matchAll(new RegExp(regex.source, flags))) {
+      const k = id + "\0" + m[0];
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+  }
   return counts;
 }
 
-/** First secret pattern id with more matches after than before, or null. */
+/**
+ * Pattern id of the first secret match text that occurs more often after than before, or null.
+ * A swapped value is a new match text, so it counts as added.
+ */
 function newSecret(before, after) {
-  const a = secretCounts(after);
+  const a = secretMatches(after);
   if (!a.size) return null;
-  const b = secretCounts(before);
-  for (const [id, n] of a) if (n > (b.get(id) ?? 0)) return id;
+  const b = secretMatches(before);
+  for (const [k, n] of a) if (n > (b.get(k) ?? 0)) return k.slice(0, k.indexOf("\0"));
   return null;
 }
 
@@ -241,8 +250,45 @@ function profileDecision(ws, target, before, after) {
 
 // ---------------------------------------------------------------- entry
 
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/** Why the parsed profile cannot be applied by this guard, or null when its shape is usable. */
+function profileProblem(profile) {
+  if (profile.workspaceRoot !== undefined && profile.workspaceRoot !== null && typeof profile.workspaceRoot !== "string") {
+    return "workspaceRoot must be a path";
+  }
+  if (profile.repos !== undefined && profile.repos !== null) {
+    if (!Array.isArray(profile.repos)) return "repos must be a list";
+    for (let i = 0; i < profile.repos.length; i++) {
+      const r = profile.repos[i];
+      if (!isObj(r) || !nonEmpty(r.id)) return `repos[${i}] needs an id`;
+      if (r.path !== undefined && typeof r.path !== "string") return `repos[${i}].path must be a path`;
+      if (r.tiers !== undefined && !Array.isArray(r.tiers)) return `repos[${i}].tiers must be a list`;
+      if (r.tierPaths !== undefined && !isObj(r.tierPaths)) return `repos[${i}].tierPaths must be an object`;
+    }
+  }
+  for (const key of ["forbidden", "invariants"]) {
+    if (!Array.isArray(profile[key])) return `${key} must be a list`;
+    const at = profile[key].findIndex((e) => !isObj(e));
+    if (at >= 0) return `${key}[${at}] must be an object`;
+  }
+  if (!isObj(profile.secrets)) return "secrets must be an object";
+  if (profile.secrets.files !== undefined && profile.secrets.files !== null && !Array.isArray(profile.secrets.files)) {
+    return "secrets.files must be a list";
+  }
+  return null;
+}
+
+/** Short reason from a loadProfile error, without the profile path. */
+function loadReason(error) {
+  const e = String(error ?? "");
+  if (/^Profile cannot be read/.test(e)) return "it cannot be read";
+  const m = /^Profile is (not valid JSON at [^:]+)/.exec(e);
+  return m ? m[1] : "it is not valid JSON";
+}
+
 function secretOptions(profile, profilePath) {
-  const files = profile.secrets && Array.isArray(profile.secrets.files) ? profile.secrets.files.filter(nonEmpty) : [];
+  const files = Array.isArray(profile.secrets.files) ? profile.secrets.files.filter(nonEmpty) : [];
   if (!files.length) return null;
   const profileRepoRoot = resolve(dirname(profilePath), "..");
   const ws = nonEmpty(profile.workspaceRoot) ? profile.workspaceRoot : ".";
@@ -264,16 +310,17 @@ function inlineDecision(input) {
 
 /**
  * Decides one Edit, Write or NotebookEdit call. Malformed input gets the inline secret-name check.
- * An unexpected error in the secret rules propagates, so guard.mjs blocks (fail closed); an error
- * in the profile rules allows, because the secret rules have already passed.
+ * Every failure blocks: an unexpected error in the secret rules propagates, so guard.mjs blocks;
+ * a profile that cannot be parsed or applied blocks with a message naming it, except a write to
+ * the profile file itself, so it can be repaired.
  * @param {{ cwd: string, tool_name: string, tool_input: object }} input
  * @returns {{ block: boolean, message?: string }}
  */
 export function decideWrite(input) {
   if (!input || typeof input !== "object" || !nonEmpty(input.cwd)) return inlineDecision(input);
   const ti = input.tool_input && typeof input.tool_input === "object" ? input.tool_input : {};
-  const raw = [ti.file_path, ti.notebook_path].find(nonEmpty);
-  if (!raw) return { block: false };
+  const raw = input.tool_name === "NotebookEdit" ? ti.notebook_path : ti.file_path;
+  if (!nonEmpty(raw)) return { block: false };
   const abs = isAbsolute(raw) ? resolve(raw) : resolve(input.cwd, raw);
   // AL is ALRIG's domain: never inspected.
   if (/\.al$/i.test(abs)) return { block: false };
@@ -283,30 +330,31 @@ export function decideWrite(input) {
 
   // Rule 2: secret text the edit adds.
   const before = readBefore(abs);
-  const after = afterOf(input.tool_name, ti, before);
+  const after = afterOf(input.tool_name, ti, before).replace(/\r\n/g, "\n");
   const id = newSecret(before, after);
   if (id) return { block: true, message: secretText(id) };
 
-  // Rule 1 with the profile's secrets.files.
+  // The governing profile; one that cannot be parsed or applied blocks every write but its own.
   const profilePath = findProfile(abs);
   if (!profilePath) return { block: false };
-  const { profile } = loadProfile(profilePath);
-  if (!profile) return { block: false };
+  const target = realPathOf(abs);
+  const isProfile = keyOf(target) === keyOf(realPathOf(profilePath));
+  const { profile, error } = loadProfile(profilePath);
+  if (!profile) return isProfile ? { block: false } : { block: true, message: profileText(profilePath, loadReason(error)) };
+  const problem = profileProblem(profile);
+  if (problem) return isProfile ? { block: false } : { block: true, message: profileText(profilePath, problem) };
+
+  // Rule 1 with the profile's secrets.files.
   const opts = secretOptions(profile, profilePath);
-  // A new file has no real path of its own: also test the real path of its nearest existing ancestor.
-  if (opts && (isSecretPath(abs, opts) || isSecretPath(realish(abs), opts))) {
-    return { block: true, message: secretFileText(basename(abs)) };
-  }
+  if (opts && isSecretPath(abs, opts)) return { block: true, message: secretFileText(basename(abs)) };
 
   // Rules 3 to 6: forbidden patterns and direct invariants.
   if (after === before) return { block: false };
-  const hasRules = (Array.isArray(profile.forbidden) && profile.forbidden.length) ||
-    (Array.isArray(profile.invariants) && profile.invariants.length);
-  if (!hasRules) return { block: false };
+  if (!profile.forbidden.length && !profile.invariants.length) return { block: false };
   try {
     const ws = openWorkspace(profilePath, profile);
-    return profileDecision(ws, realish(abs), before, after) ?? { block: false };
+    return profileDecision(ws, target, before, after) ?? { block: false };
   } catch {
-    return { block: false };
+    return isProfile ? { block: false } : { block: true, message: profileText(profilePath, "an entry has an unexpected value") };
   }
 }

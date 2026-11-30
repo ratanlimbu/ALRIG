@@ -41,7 +41,8 @@ function blankNonCode(src) {
       continue;
     }
     if (c === "`") {
-      // Template literal: blanked whole, including any ${…} (nesting tracked by braces).
+      // Template literal: blanked whole, including any ${…} (nesting tracked by braces), unless it
+      // is one specifier-like word with no substitution, as in require(`redis`).
       let j = i + 1;
       let depth = 0;
       while (j < n) {
@@ -52,7 +53,7 @@ function blankNonCode(src) {
         if (depth > 0 && e === "}") depth--;
         j++;
       }
-      blank(i, j + 1);
+      if (!/^[^\s'"`\\$]+$/.test(src.slice(i + 1, j))) blank(i, j + 1);
       i = j + 1;
       lastSignificant = "`";
       continue;
@@ -82,7 +83,8 @@ function blankNonCode(src) {
   return out.join("");
 }
 
-const STR = String.raw`(['"])([^'"\n]+)\1`;
+// A quoted string, or a template literal left unblanked above (no substitution).
+const STR = String.raw`(['"\x60])([^'"\x60\n]+)\1`;
 const NOT_MEMBER = String.raw`(?<![\w$.])`;
 const FORMS = [
   new RegExp(String.raw`${NOT_MEMBER}import\s+(?!\()[^'"\x60;]*?\bfrom\s*${STR}`, "g"),
@@ -94,7 +96,8 @@ const FORMS = [
 
 /**
  * Literal specifiers of `import … from "x"`, `import "x"`, `export … from "x"`, `require("x")`
- * and `import("x")`, in source order, ignoring comments and template literals.
+ * and `import("x")` (also with a template literal that has no substitution), in source order,
+ * ignoring comments and other template literals.
  * @param {string} source
  * @returns {string[]}
  */
