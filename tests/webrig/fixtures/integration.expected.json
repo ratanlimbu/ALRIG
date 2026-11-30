@@ -1,0 +1,49 @@
+{
+  "proposal": {
+    "schemaVersion": 1,
+    "shape": "integration",
+    "level": "product",
+    "workspaceRoot": ".",
+    "repos": [
+      { "id": "api", "path": ".", "tiers": ["api", "worker"] }
+    ],
+    "stack": {
+      "api": { "runtime": "node", "framework": "express", "version": "^4.21.0" }
+    },
+    "architecture": { "sources": [], "adrDir": null, "registers": {} },
+    "contract": null,
+    "bc": {
+      "apps": [
+        { "repo": null, "role": "bc-standard", "apiGroups": ["v2.0"], "surface": { "source": "none" } }
+      ]
+    },
+    "partners": [
+      { "id": "jsforce", "name": null, "surface": { "source": "none", "path": null } }
+    ],
+    "infra": { "settingsSource": "iac" },
+    "secrets": { "files": [] },
+    "commands": {
+      "api": { "lint": "npm run lint", "test": "npm run test", "build": "npm run build", "audit": "pnpm audit --prod" }
+    }
+  },
+  "evidence": {
+    "/bc/apps/0": "/api/v2.0/ in api:src/bc.ts and no AL sibling",
+    "/commands/api": "package.json scripts build, lint, test; lockfile pnpm-lock.yaml",
+    "/infra/settingsSource": "api:infra/main.bicep",
+    "/level": "Tier worker",
+    "/partners/0": "jsforce in api:package.json",
+    "/repos/0": "The directory scanned",
+    "/repos/0/tiers": "express in package.json; bullmq in package.json",
+    "/shape": "Tier worker with no spa",
+    "/stack/api": "express ^4.21.0 in api:package.json",
+    "/workspaceRoot": "No sibling repos"
+  },
+  "missing": [
+    { "key": "specs.dir", "recommended": "api:docs/specs", "why": "A written spec needs a directory, and a change in the sign-off scope stops before implementation without one." },
+    { "key": "signoff.owners", "recommended": "your git identity", "why": "A change in the sign-off scope needs a named person to sign it off." },
+    { "key": "invariants", "recommended": [], "why": "State each rule with a source id, or none." },
+    { "key": "contract.style", "recommended": null, "why": "The contract check reads routes in this style; without it, its route parts are unverified." },
+    { "key": "identity.keyedCalls", "recommended": [], "why": "The isolation check reads cache and shared-state keys only in the calls listed here." },
+    { "key": "observability.personalDataFields", "recommended": ["email", "name", "phone"], "why": "Logs and telemetry are checked for these personal data fields." }
+  ]
+}

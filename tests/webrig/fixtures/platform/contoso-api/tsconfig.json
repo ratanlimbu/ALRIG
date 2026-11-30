@@ -1,0 +1,9 @@
+{
+  // The contract is shared with the web repo through a path alias.
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@contract/*": ["../contoso-web/src/contract/*"],
+    },
+  },
+}

@@ -1,0 +1,51 @@
+{
+  "proposal": {
+    "schemaVersion": 1,
+    "shape": "spa-api",
+    "level": "product",
+    "workspaceRoot": ".",
+    "repos": [
+      {
+        "id": "app",
+        "path": ".",
+        "tiers": ["spa", "contract", "api"],
+        "tierPaths": { "spa": "apps/web", "contract": "packages/contract", "api": "apps/api" }
+      }
+    ],
+    "stack": {
+      "spa": { "framework": "react", "version": "^18.3.1", "bundler": "vite" },
+      "api": { "runtime": "node", "framework": "express", "version": "^4.21.0" }
+    },
+    "architecture": { "sources": [], "adrDir": "app:docs/adr", "registers": {} },
+    "contract": { "path": "app:packages/contract", "style": null },
+    "bc": null,
+    "partners": [],
+    "infra": { "settingsSource": "env-example" },
+    "secrets": { "files": [] },
+    "commands": {
+      "app": { "typecheck": "npm run typecheck", "lint": "npm run lint", "test": "npm run test", "audit": "npm audit --omit=dev" }
+    }
+  },
+  "evidence": {
+    "/architecture/adrDir": "Directory named adr holding 1 file named NNNN-*.md",
+    "/commands/app": "package.json scripts lint, test, typecheck; lockfile package-lock.json",
+    "/contract/path": "Directory named contract",
+    "/infra/settingsSource": "app:.env.example",
+    "/level": "ADR directory app:docs/adr",
+    "/repos/0": "The directory scanned",
+    "/repos/0/tierPaths": "package.json workspaces: apps/*, packages/*",
+    "/repos/0/tiers": "react in apps/web/package.json; directory packages/contract; express in apps/api/package.json",
+    "/shape": "Tiers spa and api",
+    "/stack/api": "express ^4.21.0 in app:apps/api/package.json",
+    "/stack/spa": "react ^18.3.1 in app:apps/web/package.json; vite in app:apps/web/package.json",
+    "/workspaceRoot": "No sibling repos"
+  },
+  "missing": [
+    { "key": "specs.dir", "recommended": "app:docs/specs", "why": "A written spec needs a directory, and a change in the sign-off scope stops before implementation without one." },
+    { "key": "signoff.owners", "recommended": "your git identity", "why": "A change in the sign-off scope needs a named person to sign it off." },
+    { "key": "invariants", "recommended": [], "why": "State each rule with a source id, or none." },
+    { "key": "contract.style", "recommended": "openapi", "why": "The contract check reads routes in this style; without it, its route parts are unverified." },
+    { "key": "identity.keyedCalls", "recommended": [], "why": "The isolation check reads cache and shared-state keys only in the calls listed here." },
+    { "key": "observability.personalDataFields", "recommended": ["email", "name", "phone"], "why": "Logs and telemetry are checked for these personal data fields." }
+  ]
+}

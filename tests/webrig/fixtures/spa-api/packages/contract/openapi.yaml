@@ -1,0 +1,10 @@
+openapi: 3.0.3
+info:
+  title: Contoso portal API
+  version: 0.1.0
+paths:
+  /customers:
+    get:
+      responses:
+        "200":
+          description: The customers the caller may see.

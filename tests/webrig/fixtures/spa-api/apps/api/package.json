@@ -1,0 +1,8 @@
+{
+  "name": "@contoso/api",
+  "private": true,
+  "dependencies": {
+    "@contoso/contract": "*",
+    "express": "^4.21.0"
+  }
+}

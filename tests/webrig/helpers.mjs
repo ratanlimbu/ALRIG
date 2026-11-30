@@ -1,11 +1,12 @@
 // Shared test helpers for WEBRIG. No dependencies; Node 22+.
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, readdirSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 
 export const PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "plugins", "webrig");
+export const FIXTURES = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures");
 
 /** Make a temp directory; pass the test context as `t` to remove it afterwards. */
 export function tempDir(prefix = "webrig-", t) {
@@ -45,6 +46,36 @@ export function commitAll(root, message) {
   git(root, ["add", "-A"]);
   git(root, ["commit", "-q", "--allow-empty", "-m", message]);
   return git(root, ["rev-parse", "HEAD"]);
+}
+
+// Fixture files stored under another name, so they do not change how the host repository behaves.
+const STORED_AS = { _gitignore: ".gitignore" };
+const REPO_MARKER = ".webrig-repo";
+
+function copyFixture(src, dest, repos) {
+  mkdirSync(dest, { recursive: true });
+  for (const e of readdirSync(src, { withFileTypes: true })) {
+    if (e.isDirectory()) {
+      copyFixture(join(src, e.name), join(dest, e.name), repos);
+    } else if (e.name === REPO_MARKER) {
+      repos.push(dest);
+    } else {
+      copyFileSync(join(src, e.name), join(dest, Object.hasOwn(STORED_AS, e.name) ? STORED_AS[e.name] : e.name));
+    }
+  }
+}
+
+/**
+ * Copy tests/webrig/fixtures/<name> to a temp directory, restore renamed files, and make each
+ * directory that holds a `.webrig-repo` marker a git repo with one commit. The marker is not
+ * copied. Returns the copy's root.
+ */
+export function materialise(name, t) {
+  const root = join(tempDir(`wr-${name}-`, t), name);
+  const repos = [];
+  copyFixture(join(FIXTURES, name), root, repos);
+  for (const dir of repos.sort()) initRepo(dir);
+  return root;
 }
 
 /** Run a node script synchronously. */
