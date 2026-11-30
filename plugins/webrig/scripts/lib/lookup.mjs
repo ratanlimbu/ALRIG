@@ -1,6 +1,5 @@
 // Profile lookup by target path (design section 16). fs calls only, never spawns git, never throws.
 import { existsSync, readFileSync, readdirSync, statSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, isAbsolute } from "node:path";
 import { parseProfileText } from "./profile.mjs";
@@ -108,24 +107,37 @@ function siblingProfile(main) {
   return null;
 }
 
-function cacheFile(repoRoot, cacheDir) {
-  const dir = cacheDir ?? process.env.CLAUDE_PLUGIN_DATA ?? join(tmpdir(), "webrig");
-  return join(dir, `lookup-${createHash("sha1").update(key(repoRoot)).digest("hex")}.json`);
+// Two 32-bit FNV-1a hashes name the cache file; node:crypto costs about 4 ms to load on the
+// read guard's hot path. The entry stores its key and is used only when the key matches.
+function fnv1a(text, seed) {
+  let h = seed >>> 0;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
 }
 
-function readCache(file, now) {
+function cacheFile(repoRoot, cacheDir) {
+  const dir = cacheDir ?? process.env.CLAUDE_PLUGIN_DATA ?? join(tmpdir(), "webrig");
+  const k = key(repoRoot);
+  return { file: join(dir, `lookup-${fnv1a(k, 0x811c9dc5)}${fnv1a(k, 0x2166136)}.json`), key: k };
+}
+
+function readCache({ file, key: k }, now) {
   try {
     const c = JSON.parse(readFileSync(file, "utf8"));
+    if (c.key !== k) return null;
     if (c.profile === null) return typeof c.at === "number" && now - c.at < NEGATIVE_TTL_MS && now >= c.at ? { hit: true, profile: null } : null;
     if (typeof c.profile === "string" && mtimeOf(c.profile) === c.mtimeMs) return { hit: true, profile: c.profile };
   } catch { /* ignore */ }
   return null;
 }
 
-function writeCache(file, profile, now) {
+function writeCache({ file, key: k }, profile, now) {
   try {
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, JSON.stringify({ profile, mtimeMs: profile ? mtimeOf(profile) : null, at: now }));
+    writeFileSync(file, JSON.stringify({ key: k, profile, mtimeMs: profile ? mtimeOf(profile) : null, at: now }));
   } catch { /* ignore */ }
 }
 

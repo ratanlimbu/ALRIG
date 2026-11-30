@@ -1,15 +1,17 @@
 // Read guard rules (design section 16): Read, Grep, Bash and PowerShell. Node 22+, no dependencies.
-import { readdirSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { findProfile, findRepoRoot } from "./lib/lookup.mjs";
 import { loadProfile } from "./lib/profile.mjs";
 import { INLINE_SECRET_REGEXES, isSecretPath } from "./lib/secrets.mjs";
 import { matchGlob, toPosix } from "./lib/glob.mjs";
-import { listRepoFiles } from "./lib/files.mjs";
+// files.mjs loads child_process on first use only, so Read and shell calls never pay for it.
+import { listGitlinks, listRepoFiles } from "./lib/files.mjs";
 
 if (process.env.WEBRIG_TEST_THROW === "1") throw new Error("WEBRIG_TEST_THROW");
 
 export const WALK_LIMIT = 20 * 1000;
+const MAX_NESTING = 16;
 
 const ALLOW = [["git", "check-ignore"], ["git", "rm", "--cached"], ["ls"], ["test-path"]];
 
@@ -22,6 +24,7 @@ const walkText = () =>
 
 const lastSegment = (p) => toPosix(p).split("/").pop();
 const inlineMatch = (name) => INLINE_SECRET_REGEXES.some((r) => r.test(name));
+const nonEmpty = (v) => typeof v === "string" && v !== "";
 
 function real(p) {
   try { return realpathSync.native(p); } catch { return p; }
@@ -31,15 +34,19 @@ function statOf(p) {
   try { return statSync(p); } catch { return null; }
 }
 
-/** Secret options from the profile governing the target, or the cwd's profile. Never throws. */
-function secretOptions(target, cwd) {
+/** Secret options from the profile governing the first target that finds one. Never throws. */
+function secretOptions(...targets) {
   try {
-    const profilePath = findProfile(target) ?? (cwd !== target ? findProfile(cwd) : null);
+    let profilePath = null;
+    for (const t of targets) {
+      profilePath = findProfile(t);
+      if (profilePath) break;
+    }
     if (!profilePath) return {};
     const { profile } = loadProfile(profilePath);
     if (!profile) return {};
     const files = profile.secrets && Array.isArray(profile.secrets.files)
-      ? profile.secrets.files.filter((g) => typeof g === "string" && g !== "")
+      ? profile.secrets.files.filter(nonEmpty)
       : [];
     if (!files.length) return {};
     const profileRepoRoot = resolve(dirname(profilePath), "..");
@@ -58,15 +65,23 @@ function makePrefilter(opts) {
     tails.some((s) => matchGlob(s, name, { caseInsensitive: true }));
 }
 
-function readDecision(input, opts) {
-  const ti = input.tool_input ?? {};
-  const raw = [ti.file_path, ti.notebook_path].find((v) => typeof v === "string" && v !== "");
+// ---------------------------------------------------------------- Read
+
+function readDecision(cwd, ti) {
+  const raw = [ti.file_path, ti.notebook_path].find(nonEmpty);
   if (!raw) return { block: false };
-  const abs = resolve(input.cwd, raw);
-  return isSecretPath(abs, opts) ? { block: true, message: blockedText(basename(abs)) } : { block: false };
+  const abs = resolve(cwd, raw);
+  const hit = { block: true, message: blockedText(basename(abs)) };
+  // Shipped defaults first: a default secret blocks without loading any profile.
+  if (isSecretPath(abs)) return hit;
+  // The target's profile, or the session's (cwd) profile for a file outside every profiled repo.
+  const opts = secretOptions(abs, cwd);
+  return opts.extraGlobs && isSecretPath(abs, opts) ? hit : { block: false };
 }
 
-/** Every file under dir, depth first, with a cap on entries. Returns null past the cap. */
+// ---------------------------------------------------------------- Grep
+
+/** Every file under dir, depth first, sharing an entry budget. Returns null past the budget. */
 function walkDir(dir, rel, out, budget) {
   let entries;
   try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return out; }
@@ -75,7 +90,7 @@ function walkDir(dir, rel, out, budget) {
     const r = rel ? `${rel}/${e.name}` : e.name;
     if (e.isDirectory()) {
       if (e.name === ".git") continue;
-      if (walkDir(resolve(dir, e.name), r, out, budget) === null) return null;
+      if (walkDir(join(dir, e.name), r, out, budget) === null) return null;
     } else {
       out.push(r);
     }
@@ -83,28 +98,53 @@ function walkDir(dir, rel, out, budget) {
   return out;
 }
 
-/** Candidate files (relative to root, POSIX) a Grep over the directory root would read. */
+/**
+ * Files of the repo at repoRoot under prefix (repo-relative, POSIX), descending into nested repos:
+ * an untracked nested repo is listed as `dir/`, a submodule or embedded repo as a gitlink.
+ * Each nested repo applies its own ignore rules. Returns null when a walk exceeds the budget.
+ */
+function repoTree(repoRoot, prefix, budget, depth) {
+  const links = new Set(listGitlinks(repoRoot));
+  const inScope = (f) => prefix === "" || f === prefix || f.startsWith(prefix + "/");
+  const out = [];
+  for (const entry of listRepoFiles(repoRoot)) {
+    const f = entry.replace(/\/+$/, "");
+    if (!f || !inScope(f)) continue;
+    if (entry.endsWith("/") || links.has(f)) {
+      const sub = join(repoRoot, f);
+      const inner = existsSync(join(sub, ".git")) && depth < MAX_NESTING
+        ? repoTree(sub, "", budget, depth + 1)
+        : walkDir(sub, "", [], budget);
+      if (inner === null) return null;
+      for (const g of inner) out.push(`${f}/${g}`);
+    } else {
+      out.push(f);
+    }
+  }
+  return out;
+}
+
+/** Candidate files (relative to root, POSIX) a Grep over the directory root would read; null past the walk budget. */
 function grepCandidates(root) {
+  const budget = { left: WALK_LIMIT };
   const repoRoot = findRepoRoot(root);
   if (repoRoot) {
     const prefix = toPosix(relative(repoRoot, root));
-    const under = prefix === "" ? (f) => f : (f) => (f.startsWith(prefix + "/") ? f.slice(prefix.length + 1) : null);
-    const files = [];
-    for (const f of listRepoFiles(repoRoot)) {
-      const r = under(f);
-      if (r !== null) files.push(r);
-    }
-    if (files.length) return files;
+    const listed = repoTree(repoRoot, prefix, budget, 0);
+    if (listed === null) return null;
+    if (listed.length) return prefix === "" ? listed : listed.map((f) => f.slice(prefix.length + 1)).filter(Boolean);
     // Nothing listed under it (an ignored directory searched explicitly): treat it like a plain directory.
   }
-  return walkDir(root, "", [], { left: WALK_LIMIT });
+  return walkDir(root, "", [], budget);
 }
 
-function grepDecision(input, opts) {
-  const ti = input.tool_input ?? {};
-  const cwd = input.cwd;
-  const root = real(resolve(cwd, typeof ti.path === "string" && ti.path !== "" ? ti.path : "."));
-  const glob = typeof ti.glob === "string" && ti.glob !== "" ? ti.glob : null;
+function grepDecision(cwd, ti) {
+  const root = real(resolve(cwd, nonEmpty(ti.path) ? ti.path : "."));
+  const opts = secretOptions(root);
+  const glob = nonEmpty(ti.glob) ? ti.glob : null;
+  // ripgrep reads `!pattern` as "everything except pattern".
+  const negated = glob !== null && glob.startsWith("!");
+  const pattern = negated ? glob.slice(1) : glob;
   const realCwd = real(cwd);
   const relCwd = (abs) => {
     const r = relative(realCwd, abs);
@@ -112,7 +152,7 @@ function grepDecision(input, opts) {
   };
 
   // A glob that itself names a secret file.
-  if (glob && (inlineMatch(lastSegment(glob)) || isSecretPath(resolve(root, glob), opts))) {
+  if (glob && !negated && (inlineMatch(lastSegment(glob)) || isSecretPath(resolve(root, glob), opts))) {
     return { block: true, message: searchText(glob) };
   }
 
@@ -123,17 +163,22 @@ function grepDecision(input, opts) {
 
   const files = grepCandidates(root);
   if (files === null) return { block: true, message: walkText() };
-  const globHasSlash = glob ? glob.includes("/") : false;
+  const globHasSlash = pattern ? pattern.includes("/") : false;
+  const selected = (f, name) => {
+    if (!pattern) return true;
+    return matchGlob(pattern, globHasSlash ? f : name, { caseInsensitive: true }) !== negated;
+  };
   const could = makePrefilter(opts);
   for (const f of files) {
     const name = lastSegment(f);
-    if (glob && !matchGlob(glob, globHasSlash ? f : name, { caseInsensitive: true })) continue;
-    if (!could(name)) continue;
+    if (!selected(f, name) || !could(name)) continue;
     const abs = resolve(root, f);
     if (isSecretPath(abs, opts)) return { block: true, message: searchText(relCwd(abs)) };
   }
   return { block: false };
 }
+
+// ---------------------------------------------------------------- Bash and PowerShell
 
 /** Split a shell command into segments on ; && || | and newlines (outside quotes). */
 export function segmentsOf(command) {
@@ -184,36 +229,53 @@ function wordsOf(segment) {
   return words;
 }
 
-/** Tokens to test: quote-aware words, plain whitespace pieces, each also split on : = and redirections. */
+/**
+ * Tokens to test, finest first: for the segment as written and with escape characters (backtick,
+ * backslash) removed, the quote-aware words and plain whitespace pieces, each also split on
+ * `: = < > ( ) { } , $ &` and backtick.
+ */
 export function tokensOf(segment) {
-  const pieces = new Set([...wordsOf(segment), ...segment.split(/[\s"'`]+/)]);
-  const out = new Set();
-  for (const p of pieces) {
-    if (!p) continue;
-    out.add(p);
-    for (const t of p.split(/[:=<>(){},`$&]+/)) if (t) out.add(t);
+  const fine = new Set();
+  const whole = new Set();
+  for (const variant of new Set([segment, segment.replace(/`/g, ""), segment.replace(/\\/g, "")])) {
+    for (const p of [...wordsOf(variant), ...variant.split(/[\s"'`]+/)]) {
+      if (!p) continue;
+      for (const t of p.split(/[:=<>(){},`$&]+/)) if (t) fine.add(t);
+      whole.add(p);
+    }
   }
-  return [...out];
+  return [...new Set([...fine, ...whole])];
 }
 
-function allowlisted(segment) {
-  if (/\$\(|`|<\(|>\(/.test(segment)) return false;
+/** A segment that cannot reveal content: an allowlisted command with no pipe, redirection or subexpression. */
+function allowlisted(segment, command) {
+  if (command.includes("|") || /[<(`]/.test(segment)) return false;
   const words = wordsOf(segment).map((w) => w.toLowerCase());
+  if (words[0] === "git" && words[1] === "check-ignore" && words.some((w) => w.startsWith("--stdin"))) return false;
   return ALLOW.some((a) => a.every((w, i) => words[i] === w));
 }
 
-function shellDecision(input, opts) {
-  const command = input.tool_input?.command;
-  if (typeof command !== "string" || command === "") return { block: false };
+function shellDecision(cwd, ti) {
+  const command = ti.command;
+  if (!nonEmpty(command)) return { block: false };
+  const tokens = [];
   for (const seg of segmentsOf(command)) {
-    if (allowlisted(seg)) continue;
-    for (const tok of tokensOf(seg)) {
-      const abs = resolve(input.cwd, tok);
-      if (isSecretPath(abs, opts)) return { block: true, message: blockedText(lastSegment(tok) || basename(abs)) };
-    }
+    if (!allowlisted(seg, command)) tokens.push(...tokensOf(seg));
   }
-  return { block: false };
+  const check = (opts) => {
+    for (const tok of tokens) {
+      if (isSecretPath(resolve(cwd, tok), opts)) return { block: true, message: blockedText(lastSegment(tok) || tok) };
+    }
+    return null;
+  };
+  // Shipped defaults first; the profile is loaded only when they allow.
+  const byDefault = check(undefined);
+  if (byDefault) return byDefault;
+  const opts = secretOptions(cwd);
+  return (opts.extraGlobs && check(opts)) || { block: false };
 }
+
+// ---------------------------------------------------------------- Entry
 
 /** Inline-only decision for malformed input. */
 function inlineDecision(input) {
@@ -236,25 +298,16 @@ function inlineDecision(input) {
  */
 export function decideRead(input) {
   try {
-    if (!input || typeof input !== "object" || typeof input.cwd !== "string" || input.cwd === "") {
-      return inlineDecision(input);
-    }
-    const tool = input.tool_name;
+    if (!input || typeof input !== "object" || !nonEmpty(input.cwd)) return inlineDecision(input);
     const ti = input.tool_input && typeof input.tool_input === "object" ? input.tool_input : {};
     const cwd = resolve(input.cwd);
-    const norm = { ...input, cwd, tool_input: ti };
-    if (tool === "Read") {
-      const p = [ti.file_path, ti.notebook_path].find((v) => typeof v === "string" && v !== "");
-      return readDecision(norm, secretOptions(p ? resolve(cwd, p) : cwd, cwd));
+    switch (input.tool_name) {
+      case "Read": return readDecision(cwd, ti);
+      case "Grep": return grepDecision(cwd, ti);
+      case "Bash":
+      case "PowerShell": return shellDecision(cwd, ti);
+      default: return { block: false };
     }
-    if (tool === "Grep") {
-      const root = resolve(cwd, typeof ti.path === "string" && ti.path !== "" ? ti.path : ".");
-      return grepDecision(norm, secretOptions(root, cwd));
-    }
-    if (tool === "Bash" || tool === "PowerShell") {
-      return shellDecision(norm, secretOptions(cwd, cwd));
-    }
-    return { block: false };
   } catch {
     return inlineDecision(input);
   }

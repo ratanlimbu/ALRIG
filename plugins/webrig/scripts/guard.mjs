@@ -13,7 +13,9 @@ const inlineName = (s) => typeof s === "string"
   ? s.split(/[\s"'`;|&<>()=:]+/).map((t) => t.split(/[\\/]/).pop()).find((b) => INLINE.some((r) => r.test(b)))
   : undefined;
 const inlineHit = () => {
-  const ti = input?.tool_input ?? {};
+  // Unparseable stdin: check every name in the raw text.
+  if (input === null || typeof input !== "object") return inlineName(raw) ?? null;
+  const ti = input.tool_input ?? {};
   for (const v of [ti.file_path, ti.notebook_path, ti.path, ti.glob, ti.command]) {
     const name = inlineName(v);
     if (name) return name;

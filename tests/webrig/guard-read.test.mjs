@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { tempDir, writeTree, initRepo, runNode, PLUGIN } from "./helpers.mjs";
+import { tempDir, writeTree, initRepo, commitAll, runNode, PLUGIN } from "./helpers.mjs";
 import { decideRead } from "../../plugins/webrig/scripts/guard-read.mjs";
 
 const GUARD = join(PLUGIN, "scripts", "guard.mjs");
@@ -157,18 +157,82 @@ test("decideRead never throws on malformed input", () => {
   assert.equal(decideRead({ cwd: process.cwd(), tool_name: "Bash", tool_input: { command: 42 } }).block, false);
 });
 
-test("budget: guard's own work is under 30 ms warm, Node start-up under a third of the timeout", (t) => {
+test("budget: guard's own work is under 30 ms warm (median of 3), Node start-up under a third of the timeout", (t) => {
   const { root } = repo(t);
   const env = { WEBRIG_GUARD_TIMING: "1" };
-  guard(root, "Read", { file_path: join(root, "src", "a.ts") }, env);
-  const r = guard(root, "Read", { file_path: join(root, "src", "a.ts") }, env);
-  assert.equal(r.code, 0, r.stderr);
-  const m = /guard-ms=([\d.]+)/.exec(r.stderr);
-  assert.ok(m, `no timing in: ${r.stderr}`);
-  assert.ok(Number(m[1]) < 30, `guard-ms=${m[1]}`);
+  const input = { file_path: join(root, "src", "a.ts") };
+  guard(root, "Read", input, env);
+  const samples = [];
+  for (let i = 0; i < 3; i++) {
+    const r = guard(root, "Read", input, env);
+    assert.equal(r.code, 0, r.stderr);
+    const m = /guard-ms=([\d.]+)/.exec(r.stderr);
+    assert.ok(m, `no timing in: ${r.stderr}`);
+    samples.push(Number(m[1]));
+  }
+  const median = [...samples].sort((a, b) => a - b)[1];
+  assert.ok(median < 30, `guard-ms samples ${samples.join(", ")}`);
   const t0 = performance.now();
   const s = spawnSync(process.execPath, ["-e", ""]);
   const startup = performance.now() - t0;
   assert.equal(s.status, 0);
   assert.ok(startup < 3334, `node start-up ${startup} ms`);
+});
+
+test("a negated Grep glob still covers a tracked secret file", (t) => {
+  const { root } = repo(t, { [ENV]: "A=" + "1\n" });
+  const r = guard(root, "Grep", { pattern: "A", glob: "!*.ts" });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /secret file \.env\./);
+  assert.equal(guard(root, "Grep", { pattern: "A", glob: "!" + ENV }).code, 0);
+});
+
+test("repo-wide Grep descends into an untracked nested repo", (t) => {
+  const { root } = repo(t);
+  initRepo(join(root, "nested"), { [ENV]: "A=" + "1\n", "b.ts": "x" });
+  const r = guard(root, "Grep", { pattern: "A" });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /nested\/\.env/);
+  assert.equal(guard(root, "Grep", { pattern: "A", path: "nested" }).code, 2);
+  assert.equal(guard(root, "Grep", { pattern: "A", path: "src" }).code, 0);
+});
+
+test("repo-wide Grep descends into a nested repo recorded as a gitlink", (t) => {
+  const { root } = repo(t);
+  initRepo(join(root, "sub"), { [ENV]: "A=" + "1\n" });
+  commitAll(root, "add gitlink");
+  assert.equal(guard(root, "Grep", { pattern: "A" }).code, 2);
+});
+
+test("an allowlisted command chained into a read or fed from a file is blocked", (t) => {
+  const { root } = repo(t, {}, { [ENV]: "A=" + "1\n" });
+  for (const command of ["ls " + ENV + " | xargs cat", "git check-ignore " + ENV + " | xargs cat",
+    "git check-ignore --stdin -n -v < " + ENV, "git check-ignore --stdin -n -v " + ENV]) {
+    const r = guard(root, "Bash", { command });
+    assert.equal(r.code, 2, `${command}: ${r.stderr}`);
+  }
+  for (const command of ["ls " + ENV + " | gc", "ls (gc " + ENV + ")"]) {
+    const r = guard(root, "PowerShell", { command });
+    assert.equal(r.code, 2, `${command}: ${r.stderr}`);
+  }
+});
+
+test("escape characters inside a name do not hide it, and the message names the clean file", (t) => {
+  const { root } = repo(t, {}, { [ENV]: "A=" + "1\n" });
+  assert.equal(guard(root, "PowerShell", { command: "cat .e" + "`" + "nv" }).code, 2);
+  assert.equal(guard(root, "Bash", { command: "cat .e" + "\\" + "nv" }).code, 2);
+  const r = guard(root, "PowerShell", { command: "ls (gc " + ENV + ")" });
+  assert.match(r.stderr, /Reading \.env is blocked/);
+});
+
+test("fail-safe: unparseable stdin naming .env blocks; empty stdin and a missing tool_input allow", (t) => {
+  const { root } = repo(t, {}, { [ENV]: "A=" + "1\n" });
+  const bad = runNode(GUARD, ["read"], { cwd: root, input: '{"tool_name":"Read","tool_input":{"file_path":"' + ENV + '"' });
+  assert.equal(bad.code, 2, bad.stderr);
+  assert.match(bad.stderr, /Reading \.env is blocked/);
+  assert.equal(runNode(GUARD, ["read"], { cwd: root, input: "" }).code, 0);
+  const noTi = runNode(GUARD, ["read"], { cwd: root, input: JSON.stringify({ cwd: root, tool_name: "Read" }) });
+  assert.equal(noTi.code, 0, noTi.stderr);
+  const noCwd = runNode(GUARD, ["read"], { cwd: root, input: JSON.stringify({ tool_name: "Read", tool_input: { file_path: ENV } }) });
+  assert.equal(noCwd.code, 2, noCwd.stderr);
 });
