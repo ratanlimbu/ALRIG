@@ -40,8 +40,8 @@ report, so a clean result is not read as a full review.
      UNVERIFIED is never a pass.
    - **Existing findings**, as a count only. They are not new, and `audit` lists them.
 3. With `--ci`: run the same command with the format the profile's `ci.format` names (default
-   `sarif`), print the runner's output and its exit code unchanged, and add nothing. No summary,
-   no reordering.
+   `sarif`) and without `--out`, so the output goes to stdout. Print that output and the exit
+   code unchanged, and add nothing. No summary, no reordering.
 
 ## Audit mode
 

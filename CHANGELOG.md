@@ -25,6 +25,7 @@ and integration tiers of a Business Central-backed product. Versioned separately
   guarantees, their limits and a CI step for GitHub Actions and Azure DevOps.
 - Not in 0.1.0: the judged parts, the S1 to S9 lenses, `review`, `new` and agents (v0.2).
 - The lint's line budget no longer counts a final newline as an extra line.
+- Release: create tag `webrig-v0.1.0`.
 
 ## 0.4.0
 
