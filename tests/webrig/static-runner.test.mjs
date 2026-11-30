@@ -1,0 +1,271 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+import { readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
+import { tempDir, writeTree, initRepo, commitAll, runNode, PLUGIN } from "./helpers.mjs";
+import { PART_IDS } from "../../plugins/webrig/scripts/lib/part-ids.mjs";
+
+const RUNNER = join(PLUGIN, "scripts", "static-runner.mjs");
+const IGNORE = { ".gitignore": "node_modules/\n" };
+const REDIS = "import { createClient } from \"redis\";\n";
+const REDIS_BAN = { id: "redis-iface", source: "D17", kind: "import-ban", module: "redis",
+  allowedIn: ["api:src/shared/redis-store.ts"] };
+const CONSOLE_BAN = { id: "no-console", source: "D21", kind: "pattern-ban", pattern: "console\\.log\\(", in: ["api:src/**"] };
+
+const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=Test User", "-c", "user.email=test@example.com",
+  "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+const writeProfile = (root, profile) => writeTree(root, { ".claude/webrig.json": JSON.stringify(profile, null, 2) });
+
+/** An api repo on main with an existing redis import violation, then checked out on a feature branch. */
+function project(t, { invariants = [REDIS_BAN], repos = null, withProfile = true } = {}) {
+  const ws = tempDir("wr-run-", t);
+  const api = join(ws, "api");
+  const profile = { schemaVersion: 1, repos: repos ?? [{ id: "api", path: ".", tiers: ["api"] }],
+    invariants, forbidden: [], ci: { format: "json" } };
+  initRepo(api, {
+    ...IGNORE,
+    ...(withProfile ? { ".claude/webrig.json": JSON.stringify(profile, null, 2) } : {}),
+    "src/shared/redis-store.ts": REDIS,
+    "src/old.ts": REDIS + "export const a = 1;\n",
+  });
+  git(api, "checkout", "-q", "-b", "feature");
+  return { ws, api, profile, profilePath: join(api, ".claude", "webrig.json") };
+}
+
+function run(profilePath, args = [], opts = {}) {
+  const r = runNode(RUNNER, ["--profile", profilePath, ...args], opts);
+  let out = null;
+  if (r.code !== 2) {
+    try { out = JSON.parse(r.stdout); } catch { assert.fail(`stdout is not JSON (exit ${r.code}): ${r.stdout}\n${r.stderr}`); }
+  }
+  return { ...r, out };
+}
+
+const byId = (out, id) => out.results.filter((x) => x.id === id);
+const fails = (out, id) => byId(out, id).filter((x) => x.status === "FAIL");
+
+test("an existing violation with an unrelated change is not new: exit 0", (t) => {
+  const p = project(t);
+  writeTree(p.api, { "src/unrelated.ts": "export const b = 2;\n" });
+  commitAll(p.api, "unrelated");
+  const r = run(p.profilePath);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.out.schemaVersion, 1);
+  assert.equal(r.out.mode, "diff");
+  assert.match(r.out.bases.api, /^[0-9a-f]{40}$/);
+  const f = fails(r.out, "invariant.redis-iface");
+  assert.deepEqual(f.map((x) => [x.file, x.new]), [["src/old.ts", false]]);
+});
+
+test("a second violation in a new file is new: exit 1", (t) => {
+  const p = project(t);
+  writeTree(p.api, { "src/b.ts": REDIS });
+  commitAll(p.api, "second");
+  const r = run(p.profilePath);
+  assert.equal(r.code, 1, r.stderr);
+  const f = fails(r.out, "invariant.redis-iface");
+  assert.deepEqual(f.map((x) => [x.file, x.new]).sort(), [["src/b.ts", true], ["src/old.ts", false]]);
+});
+
+test("renaming the violating file keeps it existing: exit 0", (t) => {
+  const p = project(t);
+  git(p.api, "mv", "src/old.ts", "src/renamed.ts");
+  commitAll(p.api, "rename");
+  const r = run(p.profilePath);
+  assert.equal(r.code, 0, JSON.stringify(r.out?.results));
+  assert.deepEqual(fails(r.out, "invariant.redis-iface").map((x) => [x.file, x.new]), [["src/renamed.ts", false]]);
+});
+
+test("accepting the new violation and dropping an invariant is profile.changed; the base rules still apply", (t) => {
+  const p = project(t, { invariants: [REDIS_BAN, CONSOLE_BAN] });
+  writeTree(p.api, { "src/b.ts": REDIS + "console.log(1);\n" });
+  commitAll(p.api, "violations");
+  const first = run(p.profilePath);
+  const fp = fails(first.out, "invariant.redis-iface").find((x) => x.file === "src/b.ts").fingerprint;
+  writeProfile(p.api, { ...p.profile, invariants: [REDIS_BAN],
+    accepted: [{ fingerprint: fp, check: "invariant.redis-iface", reason: "Reviewed.", source: "R1" }] });
+  commitAll(p.api, "loosen the profile");
+  const r = run(p.profilePath);
+  assert.equal(r.code, 1, r.stderr);
+  const changed = byId(r.out, "profile.changed");
+  assert.equal(changed.length, 1);
+  assert.equal(changed[0].status, "FAIL");
+  assert.equal(changed[0].new, true);
+  assert.equal(changed[0].file, null);
+  assert.match(changed[0].reason, /accepted/);
+  assert.match(changed[0].reason, /invariants/);
+  assert.doesNotMatch(changed[0].reason, /\bci\b|secrets|forbidden/);
+  const redis = fails(r.out, "invariant.redis-iface").find((x) => x.file === "src/b.ts");
+  assert.deepEqual([redis.new, redis.accepted], [true, false]);
+  assert.deepEqual(fails(r.out, "invariant.no-console").map((x) => [x.file, x.new]), [["src/b.ts", true]]);
+});
+
+test("the adoption PR (no profile at the base) uses the head rules and is not profile.changed", (t) => {
+  const p = project(t, { withProfile: false });
+  writeProfile(p.api, p.profile);
+  commitAll(p.api, "adopt webrig");
+  const r = run(p.profilePath);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(byId(r.out, "profile.changed").length, 0);
+  assert.deepEqual(fails(r.out, "invariant.redis-iface").map((x) => [x.file, x.new]), [["src/old.ts", false]]);
+});
+
+test("a missing sibling repo is one profile.stale, not exit 2", (t) => {
+  const p = project(t, { repos: [{ id: "api", path: ".", tiers: ["api"] }, { id: "web", path: "../web", tiers: ["spa"] }] });
+  const r = run(p.profilePath);
+  assert.equal(r.code, 0, r.stderr);
+  const stale = byId(r.out, "profile.stale");
+  assert.equal(stale.length, 1, JSON.stringify(stale));
+  assert.equal(stale[0].repo, "web");
+  assert.equal(stale[0].status, "UNVERIFIED");
+});
+
+test("--repo resolves the sibling", (t) => {
+  const p = project(t, { repos: [{ id: "api", path: ".", tiers: ["api"] }, { id: "web", path: "../web", tiers: ["spa"] }] });
+  const web = join(p.ws, "elsewhere", "web");
+  initRepo(web, { ...IGNORE, "src/app.ts": "export const app = 1;\n" });
+  const r = run(p.profilePath, ["--repo", `web=${web}`]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(byId(r.out, "profile.stale").length, 0);
+  assert.match(r.out.bases.web, /^[0-9a-f]{40}$/);
+});
+
+test("--ref checks a sibling out at a paired branch and removes its worktree", (t) => {
+  const web = (id) => ({ id: "web-console", source: "D22", kind: "pattern-ban", pattern: "console\\.log\\(", in: [`${id}:src/**`] });
+  const p = project(t, { invariants: [REDIS_BAN, web("web")],
+    repos: [{ id: "api", path: ".", tiers: ["api"] }, { id: "web", path: "../web", tiers: ["spa"] }] });
+  const webRoot = join(p.ws, "web");
+  initRepo(webRoot, { ...IGNORE, "src/app.ts": "export const app = 1;\n" });
+  git(webRoot, "checkout", "-q", "-b", "paired");
+  writeTree(webRoot, { "src/app.ts": "console.log(1);\n" });
+  commitAll(webRoot, "paired change");
+  git(webRoot, "checkout", "-q", "main");
+  const r = run(p.profilePath, ["--ref", "web=paired"]);
+  assert.equal(r.code, 1, r.stderr);
+  assert.deepEqual(fails(r.out, "invariant.web-console").map((x) => [x.repo, x.file, x.line, x.new]),
+    [["web", "src/app.ts", 1, true]]);
+  assert.equal(git(webRoot, "worktree", "list").split("\n").length, 1);
+});
+
+test("after the run git worktree list shows one entry and the temp directory is empty", (t) => {
+  const p = project(t);
+  writeTree(p.api, { "src/b.ts": REDIS });
+  commitAll(p.api, "second");
+  const tmp = tempDir("wr-tmp-", t);
+  const r = run(p.profilePath, [], { env: { TMP: tmp, TEMP: tmp, TMPDIR: tmp } });
+  assert.equal(r.code, 1, r.stderr);
+  assert.ok(r.out.bases.api);
+  assert.equal(git(p.api, "worktree", "list").split("\n").length, 1);
+  assert.deepEqual(readdirSync(tmp), []);
+  // A run that stops on an error after a worktree was added cleans up too.
+  const bad = run(p.profilePath, ["--format", "json", "--out", join(p.profilePath, "x", "report.json")], { env: { TMP: tmp, TEMP: tmp, TMPDIR: tmp } });
+  assert.equal(bad.code, 2);
+  assert.match(bad.stderr, /cannot be written/);
+  assert.equal(git(p.api, "worktree", "list").split("\n").length, 1);
+  assert.deepEqual(readdirSync(tmp), []);
+});
+
+test("a shallow clone gives runner.no-base and its findings count as new", (t) => {
+  const p = project(t);
+  const clone = join(p.ws, "clone");
+  git(p.ws, "clone", "-q", "--depth", "1", pathToFileURL(p.api).href, clone);
+  const r = run(join(clone, ".claude", "webrig.json"));
+  assert.equal(r.code, 1, r.stderr);
+  const nb = byId(r.out, "runner.no-base");
+  assert.deepEqual(nb.map((x) => [x.status, x.repo, x.new]), [["UNVERIFIED", "api", true]]);
+  assert.deepEqual(fails(r.out, "invariant.redis-iface").map((x) => [x.file, x.new]), [["src/old.ts", true]]);
+  assert.deepEqual(r.out.bases, {});
+});
+
+test("audit: an existing FAIL exits 1; accepted, it exits 0", (t) => {
+  const p = project(t);
+  const r = run(p.profilePath, ["--mode", "audit"]);
+  assert.equal(r.code, 1, r.stderr);
+  assert.equal(r.out.mode, "audit");
+  const f = fails(r.out, "invariant.redis-iface");
+  assert.deepEqual(f.map((x) => [x.file, x.new, x.accepted]), [["src/old.ts", true, false]]);
+  writeProfile(p.api, { ...p.profile, accepted: [{ fingerprint: f[0].fingerprint, check: f[0].id, reason: "Known.", source: "R2" }] });
+  const r2 = run(p.profilePath, ["--mode", "audit"]);
+  assert.equal(r2.code, 0, r2.stderr);
+  assert.equal(fails(r2.out, "invariant.redis-iface")[0].accepted, true);
+});
+
+test("a JSON syntax error in the profile exits 2 with line and column on stderr", (t) => {
+  const p = project(t);
+  writeFileSync(p.profilePath, "{\n  \"schemaVersion\": 1,\n  x\n}\n");
+  const r = run(p.profilePath);
+  assert.equal(r.code, 2);
+  assert.equal(r.stdout, "");
+  assert.match(r.stderr, /line 3, column 3/);
+});
+
+test("a missing profile and a profile repo that is not a git repository exit 2", (t) => {
+  const p = project(t);
+  const missing = run(join(p.ws, "nope", ".claude", "webrig.json"));
+  assert.equal(missing.code, 2);
+  assert.doesNotMatch(missing.stderr, /ENOENT/);
+  const plain = join(p.ws, "plain");
+  mkdirSync(plain);
+  writeProfile(plain, p.profile);
+  const r = run(join(plain, ".claude", "webrig.json"));
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /git/);
+});
+
+test("--checks S1 gives five v0.2 placeholders and skips invariants unless --invariants", (t) => {
+  const p = project(t);
+  const r = run(p.profilePath, ["--checks", "S1"]);
+  assert.equal(r.code, 0, r.stderr);
+  const s1 = r.out.results.filter((x) => x.id.startsWith("S1."));
+  assert.equal(s1.length, 5);
+  assert.deepEqual(s1.map((x) => x.id), PART_IDS.filter((id) => id.startsWith("S1.")));
+  for (const x of s1) {
+    assert.equal(x.status, "UNVERIFIED");
+    assert.equal(x.reason, "S1 arrives in WEBRIG v0.2.");
+    assert.equal(x.file, null);
+  }
+  assert.equal(byId(r.out, "invariant.redis-iface").length, 0);
+  const both = run(p.profilePath, ["--checks", "S1", "--invariants"]);
+  assert.equal(byId(both.out, "invariant.redis-iface").length, 1);
+  const plain = run(p.profilePath);
+  assert.equal(plain.out.results.filter((x) => /^S\d\./.test(x.id)).length, 0);
+});
+
+test("an unknown check name or option exits 2", (t) => {
+  const p = project(t);
+  const r = run(p.profilePath, ["--checks", "S1,S10"]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /S10/);
+  assert.equal(run(p.profilePath, ["--nope"]).code, 2);
+  assert.equal(run(p.profilePath, ["--mode", "full"]).code, 2);
+  assert.equal(run(p.profilePath, ["--base", "zzz=abc"]).code, 2);
+});
+
+test("--format sarif parses and has runs[0].results located at the profile", (t) => {
+  const p = project(t);
+  writeTree(p.api, { "src/b.ts": REDIS });
+  commitAll(p.api, "second");
+  const r = runNode(RUNNER, ["--profile", p.profilePath, "--format", "sarif"]);
+  assert.equal(r.code, 1, r.stderr);
+  const sarif = JSON.parse(r.stdout);
+  assert.equal(sarif.version, "2.1.0");
+  assert.ok(Array.isArray(sarif.runs[0].results));
+  const err = sarif.runs[0].results.find((x) => x.level === "error");
+  assert.equal(err.locations[0].physicalLocation.artifactLocation.uri, "api/src/b.ts");
+  const located = sarif.runs[0].results.find((x) => x.ruleId === "runner.no-typescript");
+  assert.equal(located.locations[0].physicalLocation.artifactLocation.uri, "api/.claude/webrig.json");
+});
+
+test("--out writes the report to a file", (t) => {
+  const p = project(t);
+  const file = join(p.ws, "out", "report.json");
+  const r = runNode(RUNNER, ["--profile", p.profilePath, "--out", file]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, "");
+  const out = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(out.mode, "diff");
+});
+

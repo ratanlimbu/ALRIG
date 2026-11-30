@@ -43,9 +43,12 @@ export function mergeBase(root, ref) {
   return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : null;
 }
 
-/** Checks out `sha` detached in a fresh temp directory and returns its path. Throws if git refuses. */
-export function addWorktree(root, sha) {
-  const path = join(tmpdir(), "webrig-base-" + randomBytes(6).toString("hex"));
+/**
+ * Checks out `sha` detached in a fresh directory under `parent` (default: the system temp
+ * directory) and returns its path. Throws if git refuses.
+ */
+export function addWorktree(root, sha, parent = tmpdir()) {
+  const path = join(parent, "webrig-base-" + randomBytes(6).toString("hex"));
   const r = git(["worktree", "add", "--detach", path, sha], root);
   if (r.code !== 0) throw new Error(`git worktree add failed: ${r.stderr.trim()}`);
   return path;
