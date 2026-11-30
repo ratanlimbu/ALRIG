@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
 import { tempDir, writeTree, initRepo, commitAll, runNode, PLUGIN } from "./helpers.mjs";
 import { PART_IDS } from "../../plugins/webrig/scripts/lib/part-ids.mjs";
 
@@ -212,7 +212,95 @@ test("a missing profile and a profile repo that is not a git repository exit 2",
   writeProfile(plain, p.profile);
   const r = run(join(plain, ".claude", "webrig.json"));
   assert.equal(r.code, 2);
-  assert.match(r.stderr, /git/);
+  assert.equal(missing.stderr.trim(),
+    `No profile was found at ${join(p.ws, "nope", ".claude", "webrig.json")}; check the path or run /webrig:scan to create one.`);
+  assert.equal(r.stderr.trim(),
+    `The profile's repository ${plain} is not a git repository; run the runner on a git checkout of it.`);
+});
+
+// A stub TypeScript that sees an import the text parser does not: a /*redis*/ marker.
+const STUB_TS = {
+  "node_modules/typescript/package.json": JSON.stringify({ name: "typescript", version: "0.0.0", main: "index.js" }),
+  "node_modules/typescript/index.js": [
+    "exports.preProcessFile = (src) => {",
+    "  const importedFiles = [];",
+    "  for (const m of src.matchAll(/\\/\\*redis\\*\\/|\"redis\"/g)) {",
+    "    importedFiles.push({ fileName: \"redis\", pos: m.index + (m[0].startsWith('\"') ? 1 : 0) });",
+    "  }",
+    "  return { importedFiles };",
+    "};",
+    "exports.resolveModuleName = () => ({ resolvedModule: undefined });",
+    "exports.sys = { fileExists: () => false, readFile: () => undefined };",
+    "exports.ModuleResolutionKind = { NodeJs: 2 };",
+    "exports.createModuleResolutionCache = () => undefined;",
+    "",
+  ].join("\n"),
+};
+
+test("the base run resolves modules through the head's node_modules, which survives the run", (t) => {
+  const p = project(t);
+  git(p.api, "checkout", "-q", "main");
+  writeTree(p.api, { "src/legacy.ts": "/*redis*/ export const legacy = 1;\n" });
+  commitAll(p.api, "legacy on main");
+  git(p.api, "checkout", "-q", "-B", "feature");
+  writeTree(p.api, STUB_TS); // git-ignored, so the base worktree has no node_modules of its own
+  writeTree(p.api, { "src/unrelated.ts": "export const b = 2;\n" });
+  commitAll(p.api, "unrelated");
+  const r = run(p.profilePath);
+  assert.equal(r.code, 0, JSON.stringify(r.out?.results.filter((x) => x.new)));
+  assert.equal(byId(r.out, "runner.no-typescript").length, 0);
+  assert.deepEqual(fails(r.out, "invariant.redis-iface").map((x) => [x.file, x.new]).sort(),
+    [["src/legacy.ts", false], ["src/old.ts", false]]);
+  assert.ok(existsSync(join(p.api, "node_modules", "typescript", "index.js")), "the head's node_modules is intact");
+  assert.equal(git(p.api, "worktree", "list").split("\n").length, 1);
+});
+
+test("a shallow clone whose head accepts a finding still fails: the profile rules cannot be checked", (t) => {
+  const p = project(t);
+  const clone = join(p.ws, "clone");
+  git(p.ws, "clone", "-q", "--depth", "1", pathToFileURL(p.api).href, clone);
+  const audit = run(join(clone, ".claude", "webrig.json"), ["--mode", "audit"]);
+  const f = fails(audit.out, "invariant.redis-iface")[0];
+  writeProfile(clone, { ...p.profile, ci: { format: "json", failOnUnverified: false },
+    accepted: [{ fingerprint: f.fingerprint, check: f.id, reason: "Known.", source: "R3" }] });
+  const r = run(join(clone, ".claude", "webrig.json"));
+  assert.equal(r.code, 1, JSON.stringify(r.out.results));
+  const nb = byId(r.out, "runner.no-base");
+  assert.equal(nb.length, 1);
+  assert.deepEqual([nb[0].repo, nb[0].status, nb[0].new, nb[0].accepted], ["api", "UNVERIFIED", true, false]);
+  assert.match(nb[0].reason, /^Repo api is a shallow clone, so the profile rules cannot be checked against a base; /);
+});
+
+test("an unparsable base profile is profile.changed and the head rules apply", (t) => {
+  const p = project(t);
+  writeFileSync(p.profilePath, "{ \"schemaVersion\": 1, }\n");
+  commitAll(p.api, "break the profile");
+  git(p.api, "checkout", "-q", "-b", "fix");
+  writeProfile(p.api, p.profile);
+  commitAll(p.api, "fix the profile");
+  // The base is the broken commit: compare against it explicitly.
+  const base = git(p.api, "rev-parse", "feature");
+  const r = run(p.profilePath, ["--base", `api=${base}`]);
+  assert.equal(r.code, 1, r.stderr);
+  const changed = byId(r.out, "profile.changed");
+  assert.equal(changed.length, 1);
+  assert.equal(changed[0].status, "FAIL");
+  assert.match(changed[0].reason, /^The base profile cannot be parsed/);
+  assert.deepEqual(fails(r.out, "invariant.redis-iface").map((x) => [x.file, x.new]), [["src/old.ts", false]]);
+});
+
+test("--ref on the profile's own repo exits 2", (t) => {
+  const p = project(t);
+  const r = run(p.profilePath, ["--ref", "api=main"]);
+  assert.equal(r.code, 2);
+  assert.equal(r.stderr.trim(), "--ref cannot name the profile's own repo api; check out that branch instead and run again.");
+});
+
+test("a value given to --invariants exits 2 with its own message", (t) => {
+  const p = project(t);
+  const r = run(p.profilePath, ["--invariants=true"]);
+  assert.equal(r.code, 2);
+  assert.equal(r.stderr.trim(), "Option --invariants does not take a value; remove \"=…\" and run again.");
 });
 
 test("--checks S1 gives five v0.2 placeholders and skips invariants unless --invariants", (t) => {
