@@ -94,6 +94,25 @@ test("a committed secret file is never read: no BC call, source or register come
   assert.ok(!text.includes(`${envName}.ts`) && !text.includes(`${envName}.architecture`), text);
 });
 
+test("an ADR-directory file that is an architecture source and holds a decision register gives platform", (t) => {
+  for (const [rows, pattern] of [
+    [["D1", "D2", "D3"], "^D\\d+$"],
+    [["ADR-1", "ADR-2", "ADR-3"], "^ADR-\\d+$"],
+  ]) {
+    const ws = tempDir("wr-detect-", t);
+    initRepo(ws, {
+      "package.json": JSON.stringify({ dependencies: { express: "^4.21.0" } }),
+      "docs/adr/0001-record-architecture.md": "# Record architecture decisions\n\n" +
+        rows.map((id) => `| ${id} | a decision |`).join("\n") + "\n",
+    });
+    const { proposal, evidence } = detect(ws);
+    assert.deepEqual(proposal.architecture.sources, [{ path: "api:docs/adr/0001-record-architecture.md", describes: null }]);
+    assert.equal(proposal.architecture.registers.decisions, pattern);
+    assert.equal(proposal.level, "platform");
+    assert.equal(evidence["/level"], "Decision register in api:docs/adr/0001-record-architecture.md");
+  }
+});
+
 test("the secret-file walk stops at its entry budget and says so", (t) => {
   const ws = tempDir("wr-detect-", t);
   initRepo(join(ws, "fabrikam-api"), { "package.json": JSON.stringify({ name: "fabrikam-api" }) });

@@ -185,11 +185,34 @@ function readTsconfig(path) {
   return tsconfigCache.get(path);
 }
 
+/** The text without each comma that only whitespace separates from a `}` or `]`; string contents are left alone. */
+function dropTrailingCommas(code) {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i];
+    if (inString) {
+      out += c;
+      if (c === "\\") out += code[++i] ?? "";
+      else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') inString = true;
+    else if (c === ",") {
+      let j = i + 1;
+      while (j < code.length && /\s/.test(code[j])) j++;
+      if (code[j] === "}" || code[j] === "]") continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
 /** JSON text that may carry a BOM, comments and trailing commas (tsconfig, editor workspaces), as data; null when it does not parse. */
 export function parseJsonc(text) {
   if (typeof text !== "string") return null;
   try {
-    return JSON.parse(blankNonCode(text.replace(/^\uFEFF/, "")).replace(/,(\s*[}\]])/g, "$1"));
+    return JSON.parse(dropTrailingCommas(blankNonCode(text.replace(/^\uFEFF/, ""))));
   } catch {
     return null;
   }

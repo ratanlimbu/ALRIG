@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseImportsText } from "../../plugins/webrig/scripts/lib/imports.mjs";
+import { parseImportsText, parseJsonc } from "../../plugins/webrig/scripts/lib/imports.mjs";
 
 test("import … from, including multi-line and type-only imports", () => {
   const src = [
@@ -74,4 +74,19 @@ test("property names and identifiers ending in import or require are not imports
 test("non-string input yields no specifiers", () => {
   assert.deepEqual(parseImportsText(undefined), []);
   assert.deepEqual(parseImportsText(""), []);
+});
+
+test("parseJsonc drops comments and trailing commas but leaves string contents alone", () => {
+  const text = String.fromCharCode(0xfeff) + [
+    "{",
+    "  // a comment",
+    '  "a": "x, }",',
+    '  "b": "y, ]", /* block */',
+    '  "c": [1, 2,],',
+    '  "d": "q\\", ]",',
+    "}",
+  ].join("\n");
+  assert.deepEqual(parseJsonc(text), { a: "x, }", b: "y, ]", c: [1, 2], d: 'q", ]' });
+  assert.equal(parseJsonc("{ nope"), null);
+  assert.equal(parseJsonc(null), null);
 });

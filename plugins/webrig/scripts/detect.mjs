@@ -356,9 +356,8 @@ function architectureOf(repos) {
       const isHtml = /\.html$/i.test(f);
       const byName = ARCHITECTURE_NAME.test(base(f));
       const text = readSafe(abs);
-      // An ADR file's ids feed the registers, but not the decision register that sets the platform level.
-      const adr = inAdrDir(repo, f);
-      if (adr && text !== null) adrIds.push(...registerIds(text, isHtml));
+      // An ADR file's ids feed the registers; when it is also a source, its ids count as a source's too.
+      if (inAdrDir(repo, f) && text !== null) adrIds.push(...registerIds(text, isHtml));
       let why = null;
       if (byName) why = "File name mentions architecture, decisions or ADR";
       else if (text !== null && ARCHITECTURE_NAME.test(firstHeading(text, isHtml) ?? "")) {
@@ -367,7 +366,7 @@ function architectureOf(repos) {
       if (!why) continue;
       const path = `${repo.id}:${f}`;
       sources.push({ path, why });
-      if (text !== null && !adr) {
+      if (text !== null) {
         const ids = registerIds(text, isHtml);
         sourceIds.push(...ids);
         if (ids.some((id) => /^(D|ADR-)\d+$/.test(id))) decisionFiles.push(path);
