@@ -1,8 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
-import { tempDir, writeTree, initRepo, commitAll, runNode, PLUGIN } from "./helpers.mjs";
+import { tempDir, writeTree, initRepo, commitAll, runNode, PLUGIN, nodeStartupMedianMs, guardBudgetMs } from "./helpers.mjs";
 import { decideRead } from "../../plugins/webrig/scripts/guard-read.mjs";
 
 const GUARD = join(PLUGIN, "scripts", "guard.mjs");
@@ -157,7 +156,7 @@ test("decideRead never throws on malformed input", () => {
   assert.equal(decideRead({ cwd: process.cwd(), tool_name: "Bash", tool_input: { command: 42 } }).block, false);
 });
 
-test("budget: guard's own work is under 30 ms warm (median of 3), Node start-up under a third of the timeout", (t) => {
+test("budget: guard's own work is within the start-up-relative budget warm (median of 3), Node start-up under a third of the timeout", (t) => {
   const { root } = repo(t);
   const env = { WEBRIG_GUARD_TIMING: "1" };
   const input = { file_path: join(root, "src", "a.ts") };
@@ -171,11 +170,10 @@ test("budget: guard's own work is under 30 ms warm (median of 3), Node start-up 
     samples.push(Number(m[1]));
   }
   const median = [...samples].sort((a, b) => a - b)[1];
-  assert.ok(median < 30, `guard-ms samples ${samples.join(", ")}`);
-  const t0 = performance.now();
-  const s = spawnSync(process.execPath, ["-e", ""]);
-  const startup = performance.now() - t0;
-  assert.equal(s.status, 0);
+  const startup = nodeStartupMedianMs();
+  const budget = guardBudgetMs(startup);
+  assert.ok(median < budget,
+    `guard-ms samples ${samples.join(", ")}; node start-up median ${startup.toFixed(2)} ms; budget ${budget.toFixed(2)} ms`);
   assert.ok(startup < 3334, `node start-up ${startup} ms`);
 });
 

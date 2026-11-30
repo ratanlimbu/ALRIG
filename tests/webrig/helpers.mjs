@@ -59,3 +59,23 @@ export function runNode(script, args = [], opts = {}) {
   const stderr = (r.stderr ?? "") + (r.error ? `\n${r.error.message}` : "");
   return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr };
 }
+
+/** Median wall time, in ms, of three `node -e ""` start-ups on this machine. */
+export function nodeStartupMedianMs() {
+  const samples = [];
+  for (let i = 0; i < 3; i++) {
+    const t0 = performance.now();
+    const s = spawnSync(process.execPath, ["-e", ""]);
+    samples.push(performance.now() - t0);
+    if (s.status !== 0) throw new Error(`node -e "" exited ${s.status}`);
+  }
+  return samples.sort((a, b) => a - b)[1];
+}
+
+/**
+ * The guard's own time budget (design section 23.9): measured against Node start-up on this
+ * machine, not a fixed number. 30 ms, or 40% of the start-up median when that is larger.
+ */
+export function guardBudgetMs(startupMedianMs) {
+  return Math.max(30, 0.4 * startupMedianMs);
+}

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { tempDir, initRepo, runNode, PLUGIN } from "./helpers.mjs";
+import { tempDir, initRepo, runNode, PLUGIN, nodeStartupMedianMs, guardBudgetMs } from "./helpers.mjs";
 import { decideWrite } from "../../plugins/webrig/scripts/guard-write.mjs";
 
 const GUARD = join(PLUGIN, "scripts", "guard.mjs");
@@ -307,7 +307,7 @@ test("decideWrite never throws on malformed input", () => {
   assert.equal(decideWrite({ cwd: process.cwd(), tool_name: "Write", tool_input: { file_path: 7 } }).block, false);
 });
 
-test("budget: an ordinary Edit in a profiled workspace takes under 30 ms of guard work warm (median of 3)", (t) => {
+test("budget: an ordinary Edit in a profiled workspace stays within the start-up-relative guard budget warm (median of 3)", (t) => {
   const invariants = [{ ...REDIS_BAN, allowedIn: ["app:src/shared-state/**"] },
     { ...CALL_BAN, client: "app:src/bc/host-client.ts", bannedIn: ["app:src/modules/**"] }];
   const { root } = profiled(t, { ...FORBIDDEN_PROFILE, invariants });
@@ -323,5 +323,8 @@ test("budget: an ordinary Edit in a profiled workspace takes under 30 ms of guar
     samples.push(Number(m[1]));
   }
   const median = [...samples].sort((a, b) => a - b)[1];
-  assert.ok(median < 30, `guard-ms samples ${samples.join(", ")}`);
+  const startup = nodeStartupMedianMs();
+  const budget = guardBudgetMs(startup);
+  assert.ok(median < budget,
+    `guard-ms samples ${samples.join(", ")}; node start-up median ${startup.toFixed(2)} ms; budget ${budget.toFixed(2)} ms`);
 });
