@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, renameSync } from "node:fs";
 import { classify, classifyAudit } from "../../plugins/webrig/scripts/lib/classify.mjs";
 import { assignFingerprints } from "../../plugins/webrig/scripts/lib/fingerprint.mjs";
 import {
   git, isGitRepo, isShallow, defaultBranch, mergeBase, revParse, addWorktree, removeWorktree,
   renamesSince, changedLines, secretExcludePathspecs,
 } from "../../plugins/webrig/scripts/lib/git.mjs";
-import { tempDir, initRepo, writeTree, commitAll } from "./helpers.mjs";
+import { tempDir, initRepo, writeTree } from "./helpers.mjs";
 
 const r = (over) => ({ id: "S4.isolation", status: "FAIL", reason: "x", repo: "api", file: "src/a.ts", line: 1, evidence: "bad()", ...over });
 const ctx = (over = {}) => ({ renames: new Map(), changed: new Map(), acceptedFingerprints: new Set(), ...over });
@@ -83,7 +83,7 @@ test("git helpers: renames, changed lines, worktree", (t) => {
   assert.equal(ch.get("fresh.txt"), null);
   assert.deepEqual([...ch.get("é.txt")], [1]);
   assert.ok(!ch.has(".env"));
-  assert.ok(secretExcludePathspecs().includes(":(exclude,glob)**/.env*"));
+  assert.ok(secretExcludePathspecs().includes(":(exclude,glob,icase)**/.env*"));
 
   const wt = addWorktree(root, sha);
   assert.ok(existsSync(wt));
@@ -92,5 +92,71 @@ test("git helpers: renames, changed lines, worktree", (t) => {
   removeWorktree(root, wt);
   const list = execFileSync("git", ["worktree", "list"], { cwd: root, encoding: "utf8" }).trim().split("\n");
   assert.equal(list.length, 1);
-  commitAll(root, "x");
+});
+
+const chg = (file, set) => new Map([["api", new Map([[file, set]])]]);
+
+test("new duplicate inserted above an old one is new; added below keeps old existing", () => {
+  const base = [r({ line: 10 })];
+  const above = classify([r({ line: 5 }), r({ line: 11 })], base, ctx({ changed: chg("src/a.ts", new Set([5])) }));
+  assert.deepEqual(above.map((x) => x.new), [true, false]);
+  const below = classify([r({ line: 10 }), r({ line: 20 })], base, ctx({ changed: chg("src/a.ts", new Set([20])) }));
+  assert.deepEqual(below.map((x) => x.new), [false, true]);
+});
+
+test("file-level finding counts as changed when its file changed", () => {
+  const f = r({ line: null, evidence: null });
+  const h = { ...f, evidence: "a" };
+  assert.equal(classify([h], [f], ctx({ changed: chg("src/a.ts", new Set([4])) }))[0].new, true);
+  assert.equal(classify([h], [f], ctx({ changed: chg("src/a.ts", null) }))[0].new, true);
+  assert.equal(classify([h], [f], ctx())[0].new, false);
+});
+
+test("location-less matching is per repo", () => {
+  const f = r({ id: "invariant.x", file: null, line: null, evidence: null });
+  assert.equal(classify([f], [{ ...f, repo: "web" }], ctx())[0].new, true);
+});
+
+test("changedLines survives removed '-- ' and added '++ ' lines", (t) => {
+  const root = tempDir("webrig-git-", t);
+  const sql = ["-- c1", "2", "3", "4", "5", "6", "7", "8", "9"].join("\n") + "\n";
+  const sha = initRepo(root, { "q.sql": sql, "p.txt": "1\n2\n3\n" });
+  writeTree(root, { "q.sql": sql.replace("-- c1\n", "").replace("\n9\n", "\nNINE\n"), "p.txt": "ONE\n2\n3\n++ x\n" });
+  const ch = changedLines(root, sha);
+  assert.deepEqual([...ch.get("q.sql")], [8]);
+  assert.deepEqual([...ch.get("p.txt")], [1, 4]);
+});
+
+test("changedLines handles spaces, tabs and quotes in paths", (t) => {
+  const root = tempDir("webrig-git-", t);
+  const names = ["sp ace.txt", "é ü.txt"];
+  if (process.platform !== "win32") names.push("ta\tb.txt", 'qu"ote.txt');
+  const sha = initRepo(root, Object.fromEntries(names.map((n) => [n, "1\n2\n"])));
+  writeTree(root, Object.fromEntries(names.map((n) => [n, "1\nX\n"])));
+  const ch = changedLines(root, sha);
+  for (const n of names) assert.deepEqual([...ch.get(n)], [2], n);
+});
+
+test("unstaged rename is followed and the real index is untouched", (t) => {
+  const root = tempDir("webrig-git-", t);
+  const sha = initRepo(root, { "old.txt": "a\nb\nc\n" });
+  renameSync(root + "/old.txt", root + "/new.txt");
+  writeTree(root, { "brand.txt": "z\n" });
+  const staged = () => execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: root, encoding: "utf8" });
+  const before = staged();
+  assert.deepEqual([...renamesSince(root, sha)], [["old.txt", "new.txt"]]);
+  const ch = changedLines(root, sha);
+  assert.equal(ch.get("brand.txt"), null);
+  assert.equal(ch.get("new.txt")?.size, 0);
+  assert.equal(staged(), before);
+  assert.ok(execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).includes("?? brand.txt"));
+});
+
+test("secret files are excluded case-insensitively", (t) => {
+  const root = tempDir("webrig-git-", t);
+  const sha = initRepo(root, { "a.txt": "1\n" });
+  writeTree(root, { ".ENV": "S=1\n", "a.txt": "2\n" });
+  const ch = changedLines(root, sha);
+  assert.ok(!ch.has(".ENV"));
+  assert.ok(ch.has("a.txt"));
 });
