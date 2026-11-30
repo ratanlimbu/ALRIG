@@ -11,6 +11,20 @@ and integration tiers of a Business Central-backed product. Versioned separately
 - Plugin scaffold, structural lint (`tests/webrig/lint.mjs`) and a test harness
   (`tests/webrig/helpers.mjs`), with a CI job on Linux, Windows and macOS.
 - The design moved to `docs/webrig/DESIGN.md`.
+- **Guards**: a read guard keeps secret files out of `Read`, `Grep` and shell commands (best effort
+  for shell); a write guard blocks edits that add secrets, forbidden patterns or the direct form of
+  an invariant. Both are Node scripts with no dependency; the write hook needs Claude Code 2.1.295.
+- **Static runner** (`scripts/static-runner.mjs`) for CI and `/webrig:check`: profile freshness, the
+  invariant scanner and the secret scan, in `diff` or `audit` mode, as JSON or SARIF, with exit
+  codes 0, 1 and 2. A diff is judged by the base profile's rules.
+- **Detection** (`scripts/detect.mjs`): proposes repos, tiers, shape, level, stack, architecture
+  sources, contract, commands and secret files, with the evidence for each.
+- **`/webrig:scan`**, **`/webrig:check`** and **`/webrig:audit`**, with the `web-profile` and
+  `web-review` skills.
+- **Profile reference** (`docs/webrig/PROFILE.md`) and a WEBRIG section in the README with the
+  guarantees, their limits and a CI step for GitHub Actions and Azure DevOps.
+- Not in 0.1.0: the judged parts, the S1 to S9 lenses, `review`, `new` and agents (v0.2).
+- The lint's line budget no longer counts a final newline as an extra line.
 
 ## 0.4.0
 
