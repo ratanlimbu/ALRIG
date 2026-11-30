@@ -180,7 +180,7 @@ function grepDecision(cwd, ti) {
 
 // ---------------------------------------------------------------- Bash and PowerShell
 
-/** Split a shell command into segments on ; && || | and newlines (outside quotes). */
+/** Split a shell command into segments on ; & && || | and newlines (outside quotes). */
 export function segmentsOf(command) {
   const out = [];
   let cur = "";
@@ -193,7 +193,7 @@ export function segmentsOf(command) {
       continue;
     }
     if (c === "'" || c === '"') { quote = c; cur += c; continue; }
-    if (c === ";" || c === "\n" || c === "\r" || c === "|" || (c === "&" && command[i + 1] === "&")) {
+    if (c === ";" || c === "\n" || c === "\r" || c === "|" || c === "&") {
       out.push(cur);
       cur = "";
       if ((c === "|" || c === "&") && command[i + 1] === c) i++;
@@ -247,9 +247,12 @@ export function tokensOf(segment) {
   return [...new Set([...fine, ...whole])];
 }
 
-/** A segment that cannot reveal content: an allowlisted command with no pipe, redirection or subexpression. */
+// Any of these makes a command more than one simple invocation with plain arguments.
+const NOT_SIMPLE = /[&|;\r\n<>()${}`]/;
+
+/** A segment that cannot reveal content: the whole command is one allowlisted invocation with plain arguments. */
 function allowlisted(segment, command) {
-  if (command.includes("|") || /[<(`]/.test(segment)) return false;
+  if (NOT_SIMPLE.test(command)) return false;
   const words = wordsOf(segment).map((w) => w.toLowerCase());
   if (words[0] === "git" && words[1] === "check-ignore" && words.some((w) => w.startsWith("--stdin"))) return false;
   return ALLOW.some((a) => a.every((w, i) => words[i] === w));

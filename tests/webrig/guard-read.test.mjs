@@ -236,3 +236,16 @@ test("fail-safe: unparseable stdin naming .env blocks; empty stdin and a missing
   const noCwd = runNode(GUARD, ["read"], { cwd: root, input: JSON.stringify({ tool_name: "Read", tool_input: { file_path: ENV } }) });
   assert.equal(noCwd.code, 2, noCwd.stderr);
 });
+
+test("the allowlist exempts only one simple command with plain arguments", (t) => {
+  const { root } = repo(t, {}, { [ENV]: "A=" + "1\n" });
+  for (const command of ["ls " + ENV + " & cat " + ENV, "git check-ignore " + ENV + " & type " + ENV,
+    "ls " + ENV + " ${X}", "ls " + ENV + " > out.txt", "ls " + ENV + "; echo", "ls {" + ENV + "}"]) {
+    const r = guard(root, "Bash", { command });
+    assert.equal(r.code, 2, `${command}: ${r.stderr}`);
+  }
+  assert.equal(guard(root, "PowerShell", { command: "ls " + ENV + " & gc " + ENV }).code, 2);
+  assert.equal(guard(root, "Bash", { command: "ls -la" }).code, 0);
+  assert.equal(guard(root, "Bash", { command: "git check-ignore " + ENV }).code, 0);
+  assert.equal(guard(root, "Bash", { command: "cat src/a.ts & cat src/a.ts" }).code, 0);
+});
