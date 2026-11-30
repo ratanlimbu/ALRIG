@@ -9,6 +9,9 @@
 //   6  every script hooks.json names exists
 //   7  every skill's `version:` equals the plugin version
 //   8  SECRET_PATTERNS ids and gitleaks-web.toml rule ids agree
+//   9  PART_IDS equal the DESIGN.md 6.3 table; guard.mjs INLINE regexes equal INLINE_SECRET_REGEXES
+//
+// Checks 5 and 9 are negative-tested by a self-test before they run on the repository.
 
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { join, dirname, resolve, relative, sep } from "node:path";
@@ -58,6 +61,7 @@ const manifest = readJson("1", join(PLUGIN, ".claude-plugin", "plugin.json"));
 for (const k of ["name", "version"]) {
   if (manifest && !manifest[k]) fail("1", `plugin.json has no ${k}`);
 }
+if (manifest && manifest.name && manifest.name !== "webrig") fail("1", `plugin.json name is ${manifest.name}, expected webrig`);
 const market = readJson("1", join(ROOT, ".claude-plugin", "marketplace.json"));
 if (market) {
   if (!market.name) fail("1", "marketplace.json has no name");
@@ -99,11 +103,14 @@ for (const f of files) {
 }
 
 // 5 ------------------------------------------------------------ guard has no static import
-const guard = join(PLUGIN, "scripts", "guard.mjs");
-if (existsSync(guard)) {
-  readFileSync(guard, "utf8").split(/\r?\n/).forEach((line, i) => {
-    if (/^\s*import\s/.test(line)) fail("5", `${rel(guard)}:${i + 1} has a static import`);
-  });
+const STATIC_IMPORT = /^\s*(import(\s|["'{*])|export\b.*\bfrom\s*["']|\}\s*from\s*["'])/;
+const staticImportLines = (text) =>
+  text.split(/\r?\n/).flatMap((line, i) => (STATIC_IMPORT.test(line) ? [i + 1] : []));
+{
+  const guard = join(PLUGIN, "scripts", "guard.mjs");
+  if (existsSync(guard)) {
+    for (const n of staticImportLines(readFileSync(guard, "utf8"))) fail("5", `${rel(guard)}:${n} has a static import`);
+  }
 }
 
 // 6 ------------------------------------------------------------ hook scripts exist
@@ -142,6 +149,76 @@ for (const f of files.filter((p) => /skills[\/][^\/]+[\/]SKILL\.md$/.test(p))) {
     }
   } else {
     fail("8", "scripts/lib/secrets.mjs or config/gitleaks-web.toml is missing");
+  }
+}
+
+// 9 ------------------------------------------------------------ part ids and inline secret regexes
+const SAMPLE_NAMES = [".env", ".env.local", ".env.example", "a.PublishSettings", "a.pfx", "a.p12", "a.pem",
+  "a.key", "local.settings.json", "appsettings.Production.json", ".npmrc", "a.ts"];
+
+function tablePartIds(design) {
+  const ids = [];
+  for (const line of design.split(/\r?\n/)) {
+    const m = line.match(/^\|\s*S[1-9]\s*\|(.*)\|\s*$/);
+    if (m) ids.push(...[...m[1].matchAll(/`([^`]+)`/g)].map((x) => x[1]));
+  }
+  return ids;
+}
+
+function guardInlineRegexes(guardText) {
+  const m = guardText.match(/const INLINE = \[([\s\S]*?)\];/);
+  if (!m) return null;
+  return [...m[1].matchAll(/\/([^/\n]+)\/([a-z]*)/g)].map((x) => new RegExp(x[1], x[2]));
+}
+
+/** Returns a list of problems; empty means check 9 passes. */
+function check9(designText, partIds, guardText, secretRegexes) {
+  const out = [];
+  const table = tablePartIds(designText);
+  if (table.length !== partIds.length || table.some((id, i) => id !== partIds[i])) {
+    const missing = table.filter((id) => !partIds.includes(id));
+    const extra = partIds.filter((id) => !table.includes(id));
+    out.push(`PART_IDS differ from the DESIGN.md 6.3 table (${table.length} vs ${partIds.length}; missing ${missing.join(",") || "none"}; extra ${extra.join(",") || "none"}; or order)`);
+  }
+  const inline = guardInlineRegexes(guardText);
+  if (!inline) return [...out, "guard.mjs has no `const INLINE = [...]` array"];
+  if (inline.length !== secretRegexes.length || inline.some((r, i) => r.source !== secretRegexes[i].source || r.flags !== secretRegexes[i].flags)) {
+    out.push("guard.mjs INLINE regexes differ from INLINE_SECRET_REGEXES in source or flags");
+  }
+  for (const n of SAMPLE_NAMES) {
+    if (inline.some((r) => r.test(n)) !== secretRegexes.some((r) => r.test(n))) out.push(`guard.mjs INLINE and INLINE_SECRET_REGEXES disagree on ${n}`);
+  }
+  return out;
+}
+
+{
+  // Negative self-tests: the checks must catch what they claim to catch.
+  const bad5 = ['import{a}from"x";', "import'x';", 'import"x";', 'import * as a from "x";', 'export * from "x";',
+    'export{a}from"x";', '} from "x";'];
+  for (const line of bad5) if (!staticImportLines(line).length) fail("5", `self-test: static import not caught: ${line}`);
+  for (const line of ['const m = await import("x");', "// import a from 'x'", "  import('x');", "const importer = 1;", "import.meta.url;"]) {
+    if (staticImportLines(line).length) fail("5", `self-test: false positive: ${line}`);
+  }
+  const t = "| S1 | `a.x`, `a.y` |\n| S2 | `b.x` |\n";
+  const g = "const INLINE = [/^env/i, /pem$/];";
+  const r = [/^env/i, /pem$/];
+  if (check9(t, ["a.x", "a.y", "b.x"], g, r).length) fail("9", "self-test: a consistent set was rejected");
+  if (!check9(t, ["a.x", "b.x", "a.y"], g, r).length) fail("9", "self-test: reordered ids not caught");
+  if (!check9(t, ["a.x", "a.y"], g, r).length) fail("9", "self-test: missing id not caught");
+  if (!check9(t, ["a.x", "a.y", "b.x"], g, [r[0], /pem$/i]).length) fail("9", "self-test: flag drift not caught");
+  if (!check9(t, ["a.x", "a.y", "b.x"], "const INLINE = [/^env/i, /pfx$/];", r).length) fail("9", "self-test: regex drift not caught");
+}
+{
+  const designPath = join(ROOT, "docs", "webrig", "DESIGN.md");
+  const idsPath = join(PLUGIN, "scripts", "lib", "part-ids.mjs");
+  const secretsPath = join(PLUGIN, "scripts", "lib", "secrets.mjs");
+  const guardPath = join(PLUGIN, "scripts", "guard.mjs");
+  if ([designPath, idsPath, secretsPath, guardPath].every(existsSync)) {
+    const { PART_IDS } = await import(pathToFileURL(idsPath).href);
+    const { INLINE_SECRET_REGEXES } = await import(pathToFileURL(secretsPath).href);
+    for (const p of check9(readFileSync(designPath, "utf8"), PART_IDS, readFileSync(guardPath, "utf8"), INLINE_SECRET_REGEXES)) fail("9", p);
+  } else {
+    fail("9", "DESIGN.md, part-ids.mjs, secrets.mjs or guard.mjs is missing");
   }
 }
 
