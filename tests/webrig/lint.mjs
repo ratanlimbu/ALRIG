@@ -83,6 +83,9 @@ for (const f of files.filter((p) => /commands[\/][^\/]+\.md$/.test(p))) {
 }
 
 // 3 ------------------------------------------------------------ line budgets
+/** Lines of content: a final newline does not start another line. */
+const lineCount = (text) => text.split(/\r?\n/).length - (/\r?\n$/.test(text) ? 1 : 0);
+if (lineCount("a\nb\n") !== 2 || lineCount("a\nb") !== 2 || lineCount("a\r\n") !== 1) fail("3", "self-test: lineCount is off");
 const BUDGETS = [
   [/skills[\/][^\/]+[\/]SKILL\.md$/, 150],
   [/commands[\/][^\/]+\.md$/, 40],
@@ -90,7 +93,7 @@ const BUDGETS = [
 for (const f of files) {
   for (const [re, max] of BUDGETS) {
     if (!re.test(f)) continue;
-    const n = readFileSync(f, "utf8").split(/\r?\n/).length;
+    const n = lineCount(readFileSync(f, "utf8"));
     if (n > max) fail("3", `${rel(f)} has ${n} lines, budget ${max}`);
   }
 }
