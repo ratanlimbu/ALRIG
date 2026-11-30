@@ -1,4 +1,10 @@
-// Import specifier parsing (text only, no resolution). No dependencies; Node 22+.
+// Import specifiers, module resolution and the import graph. No dependencies; Node 22+.
+// TypeScript is used when the scanned repository has it installed; otherwise a text parser and a
+// probing resolver stand in. Nothing here loads TypeScript unless asked to (the write guard never is).
+import { createRequire } from "node:module";
+import { statSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { SOURCE_EXTENSIONS, isSourceFile, readText } from "./files.mjs";
 
 // After one of these characters (or a keyword below), `/` starts a regex literal, not a division.
 const REGEX_AFTER = new Set(["", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "-", "*", "%", "<", ">", "~", "^"]);
@@ -94,14 +100,8 @@ const FORMS = [
   new RegExp(String.raw`${NOT_MEMBER}import\s*\(\s*${STR}`, "g"),
 ];
 
-/**
- * Literal specifiers of `import … from "x"`, `import "x"`, `export … from "x"`, `require("x")`
- * and `import("x")` (also with a template literal that has no substitution), in source order,
- * ignoring comments and other template literals.
- * @param {string} source
- * @returns {string[]}
- */
-export function parseImportsText(source) {
+/** Specifiers with the index of their first character, in source order. */
+function textEntries(source) {
   if (typeof source !== "string" || source === "") return [];
   const code = blankNonCode(source);
   // Keyed by the specifier's position, so text matched by two forms counts once.
@@ -112,5 +112,264 @@ export function parseImportsText(source) {
       found.set(at, m[2]);
     }
   }
-  return [...found.entries()].sort((a, b) => a[0] - b[0]).map((e) => e[1]);
+  return [...found.entries()].sort((a, b) => a[0] - b[0]).map(([index, specifier]) => ({ specifier, index }));
 }
+
+/**
+ * Literal specifiers of `import … from "x"`, `import "x"`, `export … from "x"`, `require("x")`
+ * and `import("x")` (also with a template literal that has no substitution), in source order,
+ * ignoring comments and other template literals.
+ * @param {string} source
+ * @returns {string[]}
+ */
+export function parseImportsText(source) {
+  return textEntries(source).map((e) => e.specifier);
+}
+
+/** The repository's own TypeScript compiler, or null when it has none. */
+export function loadTypeScript(repoRoot) {
+  try {
+    const ts = createRequire(join(repoRoot, "package.json"))("typescript");
+    return ts && typeof ts.preProcessFile === "function" && typeof ts.resolveModuleName === "function" ? ts : null;
+  } catch {
+    return null;
+  }
+}
+
+function tsEntries(source, ts) {
+  if (typeof source !== "string" || source === "") return [];
+  // pos is the specifier's first character, just inside its quote.
+  return ts.preProcessFile(source, true, true).importedFiles.map((f) => ({ specifier: f.fileName, index: f.pos }));
+}
+
+/** Import specifiers of a source text: by TypeScript when given, else by the text parser. */
+export function parseImports(source, ts) {
+  return (ts ? tsEntries(source, ts) : textEntries(source)).map((e) => e.specifier);
+}
+
+/** Import specifiers of a source text with the 1-based line each sits on. */
+export function importEntries(source, ts) {
+  if (typeof source !== "string") return [];
+  const entries = ts ? tsEntries(source, ts) : textEntries(source);
+  const starts = [0];
+  for (let i = source.indexOf("\n"); i >= 0; i = source.indexOf("\n", i + 1)) starts.push(i + 1);
+  return entries.map(({ specifier, index }) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= index) lo = mid; else hi = mid - 1;
+    }
+    return { specifier, line: lo + 1 };
+  });
+}
+
+// ---------------------------------------------------------------- resolution
+
+export const isRelativeSpecifier = (spec) =>
+  spec === "." || spec === ".." || spec.startsWith("./") || spec.startsWith("../");
+
+/** Package name of a bare specifier: its first segment, or the first two for an @scope. */
+export function packageName(spec) {
+  const parts = spec.split("/");
+  return spec.startsWith("@") && parts.length > 1 ? `${parts[0]}/${parts[1]}` : parts[0];
+}
+
+const JS_TO_TS = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+
+/** tsconfig.json as data (comments and trailing commas allowed), or null. */
+function readTsconfig(path) {
+  const text = readText(path);
+  if (text === null) return null;
+  try {
+    const code = blankNonCode(text.replace(/^﻿/, "")).replace(/,(\s*[}\]])/g, "$1");
+    const data = JSON.parse(code);
+    return data && typeof data === "object" ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The file a relative specifier names, by extension probing: the path as written, a .js-family
+ * extension swapped for its TypeScript one, each source extension appended, then /index plus each.
+ * `isFile` decides what exists, so a caller can probe against a list instead of the disk.
+ */
+export function probeModule(base, isFile) {
+  if (isFile(base)) return base;
+  const lower = base.toLowerCase();
+  for (const [js, tsList] of Object.entries(JS_TO_TS)) {
+    if (!lower.endsWith(js)) continue;
+    for (const ext of tsList) {
+      const p = base.slice(0, -js.length) + ext;
+      if (isFile(p)) return p;
+    }
+  }
+  for (const ext of SOURCE_EXTENSIONS) if (isFile(base + ext)) return base + ext;
+  for (const ext of SOURCE_EXTENSIONS) if (isFile(join(base, "index" + ext))) return join(base, "index" + ext);
+  return null;
+}
+
+function fallbackResolver(repoRoot) {
+  const known = new Map();
+  const isFile = (p) => {
+    let v = known.get(p);
+    if (v === undefined) {
+      try { v = statSync(p).isFile(); } catch { v = false; }
+      known.set(p, v);
+    }
+    return v;
+  };
+
+  const config = readTsconfig(join(repoRoot, "tsconfig.json"));
+  const options = config && config.compilerOptions && typeof config.compilerOptions === "object" ? config.compilerOptions : {};
+  const baseUrl = typeof options.baseUrl === "string" ? resolve(repoRoot, options.baseUrl) : null;
+  const pathsBase = baseUrl ?? repoRoot;
+  const paths = options.paths && typeof options.paths === "object"
+    ? Object.entries(options.paths).filter(([k, v]) => Array.isArray(v) && (k.match(/\*/g) ?? []).length <= 1)
+    : [];
+
+  /** Targets of the paths pattern with the longest prefix that matches, with * substituted. */
+  const mapped = (spec) => {
+    let best = null;
+    for (const [pattern, targets] of paths) {
+      const star = pattern.indexOf("*");
+      let sub = "";
+      if (star < 0) {
+        if (spec !== pattern) continue;
+      } else {
+        const pre = pattern.slice(0, star);
+        const post = pattern.slice(star + 1);
+        if (spec.length < pre.length + post.length || !spec.startsWith(pre) || !spec.endsWith(post)) continue;
+        sub = spec.slice(pre.length, spec.length - post.length);
+      }
+      const rank = star < 0 ? Infinity : star;
+      if (!best || rank > best.rank) {
+        best = { rank, list: targets.filter((x) => typeof x === "string").map((x) => x.replace("*", sub)) };
+      }
+    }
+    return best ? best.list : [];
+  };
+
+  return (spec, fromAbs) => {
+    if (typeof spec !== "string" || spec === "") return { kind: "unresolved" };
+    if (isRelativeSpecifier(spec) || isAbsolute(spec)) {
+      const hit = probeModule(resolve(dirname(fromAbs), spec), isFile);
+      return hit ? { kind: "file", path: hit } : { kind: "unresolved" };
+    }
+    for (const target of mapped(spec)) {
+      const hit = probeModule(resolve(pathsBase, target), isFile);
+      if (hit) return { kind: "file", path: hit };
+    }
+    if (baseUrl) {
+      const hit = probeModule(resolve(baseUrl, spec), isFile);
+      if (hit) return { kind: "file", path: hit };
+    }
+    return { kind: "package", name: packageName(spec) };
+  };
+}
+
+function typeScriptResolver(repoRoot, ts, fallback) {
+  let options = {};
+  const configPath = join(repoRoot, "tsconfig.json");
+  try {
+    if (ts.sys.fileExists(configPath)) {
+      const read = ts.readConfigFile(configPath, ts.sys.readFile);
+      if (read.config) options = ts.parseJsonConfigFileContent(read.config, ts.sys, repoRoot, undefined, configPath).options;
+    }
+  } catch {
+    options = {};
+  }
+  options = { ...options, allowJs: true };
+  if (options.moduleResolution === undefined) {
+    options.moduleResolution = ts.ModuleResolutionKind.Node10 ?? ts.ModuleResolutionKind.NodeJs;
+  }
+  let cache;
+  try { cache = ts.createModuleResolutionCache(repoRoot, (x) => x, options); } catch { cache = undefined; }
+  return (spec, fromAbs) => {
+    let found = null;
+    try { found = ts.resolveModuleName(spec, fromAbs, options, ts.sys, cache).resolvedModule ?? null; } catch { found = null; }
+    if (!found) return fallback(spec, fromAbs);
+    const file = found.resolvedFileName;
+    if (found.isExternalLibraryImport || /[\\/]node_modules[\\/]/.test(file)) {
+      if (!isRelativeSpecifier(spec) && !isAbsolute(spec)) return { kind: "package", name: packageName(spec) };
+      const m = /[\\/]node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/.exec(file);
+      return { kind: "package", name: m ? m[1].replace(/\\/g, "/") : packageName(spec) };
+    }
+    return { kind: "file", path: resolve(file) };
+  };
+}
+
+/**
+ * A module resolver for one repository: TypeScript's module resolution when `ts` is given (a name
+ * it cannot resolve falls back), else extension probing plus tsconfig `paths` and `baseUrl`.
+ * @returns {(specifier: string, fromAbs: string) =>
+ *   { kind: "file", path: string } | { kind: "package", name: string } | { kind: "unresolved" }}
+ */
+export function createResolver(repoRoot, ts) {
+  const fallback = fallbackResolver(repoRoot);
+  return ts ? typeScriptResolver(repoRoot, ts, fallback) : fallback;
+}
+
+// ---------------------------------------------------------------- graph
+
+const pathKey = (p) => (process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p);
+
+/**
+ * Import graph of a repository's source files (repo-relative POSIX `files`), keyed by absolute
+ * path. Each edge has the specifier, its resolved target and the 1-based line of the import. A
+ * file that cannot be read has no edges.
+ * @returns {Map<string, { specifier: string, target: object, line: number }[]>}
+ */
+export function buildImportGraph(repoRoot, files, ts) {
+  const resolveSpec = createResolver(repoRoot, ts);
+  const graph = new Map();
+  const byKey = new Map();
+  for (const rel of files) {
+    if (!isSourceFile(rel)) continue;
+    const abs = join(repoRoot, ...rel.split("/"));
+    graph.set(abs, []);
+    byKey.set(pathKey(abs), abs);
+  }
+  for (const abs of graph.keys()) {
+    const text = readText(abs);
+    if (text === null) continue;
+    let entries;
+    try { entries = importEntries(text, ts); } catch { entries = importEntries(text, null); }
+    graph.set(abs, entries.map(({ specifier, line }) => {
+      const target = resolveSpec(specifier, abs);
+      // The graph's own spelling of a file, so a target and its key compare equal.
+      if (target.kind === "file") target.path = byKey.get(pathKey(target.path)) ?? target.path;
+      return { specifier, target, line };
+    }));
+  }
+  return graph;
+}
+
+/**
+ * Shortest chain of imports from `fromAbs` to a file that imports a target `isTarget` accepts:
+ * absolute paths from `fromAbs` to that file, or null when there is none.
+ */
+export function findChain(graph, fromAbs, isTarget) {
+  if (!graph.has(fromAbs)) return null;
+  const prev = new Map([[fromAbs, null]]);
+  const queue = [fromAbs];
+  for (let i = 0; i < queue.length; i++) {
+    const node = queue[i];
+    const edges = graph.get(node) ?? [];
+    if (edges.some((e) => isTarget(e.target))) {
+      const chain = [];
+      for (let n = node; n !== null; n = prev.get(n)) chain.unshift(n);
+      return chain;
+    }
+    for (const e of edges) {
+      const next = e.target.kind === "file" ? e.target.path : null;
+      if (next && graph.has(next) && !prev.has(next)) {
+        prev.set(next, node);
+        queue.push(next);
+      }
+    }
+  }
+  return null;
+}
+

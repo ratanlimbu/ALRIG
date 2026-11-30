@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { rmSync } from "node:fs";
 import { tempDir, writeTree, initRepo, commitAll } from "./helpers.mjs";
 import {
-  parseProfileText, loadProfile, openWorkspace, parseRef, filesForRef, filesForTier, isPlanned,
+  parseProfileText, loadProfile, openWorkspace, parseRef, filesForRef, filesForTier, isPlanned, validateRules,
   DEFAULTS, SUPPORTED_SCHEMA,
 } from "../../plugins/webrig/scripts/lib/profile.mjs";
 import { listRepoFiles, clearFileCache, isSourceFile, readText, SOURCE_EXTENSIONS } from "../../plugins/webrig/scripts/lib/files.mjs";
@@ -142,4 +143,56 @@ test("isSourceFile and readText", (t) => {
   assert.equal(readText(join(r, "missing")), null);
   writeTree(r, { "big.txt": "x".repeat(2 * 1024 * 1024 + 1) });
   assert.equal(readText(join(r, "big.txt")), null);
+});
+
+test("listRepoFiles returns a copy and omits tracked files deleted from disk", (t) => {
+  const r = tempDir("webrig-del-", t);
+  initRepo(r, { "a.ts": "x", "b.ts": "x" });
+  rmSync(join(r, "b.ts"));
+  clearFileCache();
+  const f = listRepoFiles(r);
+  assert.deepEqual(f, ["a.ts"]);
+  f.push("junk.ts");
+  assert.deepEqual(listRepoFiles(r), ["a.ts"]);
+});
+
+test("validateRules: a well-formed rule set has no problems", () => {
+  const profile = {
+    invariants: [
+      { id: "a", source: "D1", kind: "import-ban", module: "redis", allowedIn: ["api:src/x.ts"] },
+      { id: "b", source: "D2", kind: "call-ban", client: "api:src/c.ts", bannedIn: ["api:src/m/**"] },
+      { id: "c", source: "D3", kind: "pattern-ban", pattern: "mock", in: ["spa"], exceptIn: ["api:t/**"] },
+      { id: "d", source: "D4", kind: "call-budget", plane: "host", perRequest: 0, command: null },
+      { id: "e", source: "D5", kind: "review", rule: "Headers only select." },
+      { id: "f", source: "D6", kind: "command", repo: "api", command: "npm test" },
+    ],
+    forbidden: [{ id: "g", rule: "No host.", pattern: "host\.com", in: ["spa"] }],
+  };
+  assert.deepEqual(validateRules(profile), []);
+  assert.deepEqual(validateRules({ invariants: [], forbidden: [] }), []);
+});
+
+test("validateRules names each malformed key", () => {
+  const problems = validateRules({
+    invariants: [
+      { id: "a", source: "D1", kind: "import-ban", module: 5, allowedIn: [] },
+      { id: "b", kind: "pattern-ban", pattern: "([", in: ["spa"] },
+      { id: "c", source: "D3", kind: "bogus" },
+      { id: "d", source: "D4", kind: "call-ban", client: "no-repo", bannedIn: "api:x" },
+      { id: "e", source: "D5", kind: "command", command: "x" },
+    ],
+    forbidden: [{ rule: "r", pattern: "x", in: ["spa"] }, { id: "f", rule: "r", pattern: "(", in: ["spa"] }],
+  });
+  for (const want of [
+    "invariants[0].module must be a non-empty string",
+    "invariants[1].source must be a non-empty string",
+    "invariants[1].pattern is not a valid regular expression",
+    "invariants[3].client must be written as repoId:path",
+    "invariants[3].bannedIn must be a list of strings",
+    "invariants[4].repo must be a non-empty string",
+    "forbidden[0].id must be a non-empty string",
+    "forbidden[1].pattern is not a valid regular expression",
+  ]) assert.ok(problems.includes(want), `${want} not in ${JSON.stringify(problems)}`);
+  assert.ok(problems.some((p) => p.startsWith("invariants[2].kind must be one of")));
+  assert.deepEqual(validateRules({ invariants: {}, forbidden: [] }), ["invariants must be a list"]);
 });

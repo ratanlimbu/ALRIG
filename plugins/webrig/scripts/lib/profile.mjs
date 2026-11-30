@@ -134,3 +134,93 @@ export function isPlanned(ws, repoId, relPath) {
   }
   return false;
 }
+
+export const INVARIANT_KINDS = ["import-ban", "call-ban", "pattern-ban", "call-budget", "review", "command"];
+
+const nonEmptyString = (v) => typeof v === "string" && v !== "";
+const isRef = (v) => {
+  try { parseRef(v); return true; } catch { return false; }
+};
+
+/**
+ * Problems with the profile's invariants and forbidden entries (design section 5.5), one short
+ * phrase each, such as `forbidden[2].pattern is not a valid regular expression`; [] when every
+ * rule can be applied.
+ * @returns {string[]}
+ */
+export function validateRules(profile) {
+  const problems = [];
+  const at = (where, key) => `${where}.${key}`;
+  const needString = (e, where, key) => {
+    if (!nonEmptyString(e[key])) problems.push(`${at(where, key)} must be a non-empty string`);
+  };
+  const needPattern = (e, where) => {
+    if (!nonEmptyString(e.pattern)) return problems.push(`${at(where, "pattern")} must be a non-empty string`);
+    try { new RegExp(e.pattern, "g"); } catch { problems.push(`${at(where, "pattern")} is not a valid regular expression`); }
+  };
+  const needList = (e, where, key, { optional = false, refs = false } = {}) => {
+    const v = e[key];
+    if (v === undefined && optional) return;
+    if (!Array.isArray(v) || !v.every(nonEmptyString)) return problems.push(`${at(where, key)} must be a list of strings`);
+    if (refs) {
+      const bad = v.findIndex((x) => !isRef(x));
+      if (bad >= 0) problems.push(`${at(where, key)}[${bad}] must be written as repoId:path`);
+    }
+  };
+
+  const invariants = profile?.invariants ?? [];
+  if (!Array.isArray(invariants)) problems.push("invariants must be a list");
+  else invariants.forEach((inv, i) => {
+    const where = `invariants[${i}]`;
+    if (!isObj(inv)) return problems.push(`${where} must be an object`);
+    needString(inv, where, "id");
+    needString(inv, where, "source");
+    if (!INVARIANT_KINDS.includes(inv.kind)) {
+      return problems.push(`${at(where, "kind")} must be one of ${INVARIANT_KINDS.join(", ")}`);
+    }
+    switch (inv.kind) {
+      case "import-ban":
+        needString(inv, where, "module");
+        needList(inv, where, "allowedIn", { refs: true });
+        break;
+      case "call-ban":
+        if (!nonEmptyString(inv.client)) problems.push(`${at(where, "client")} must be a non-empty string`);
+        else if (!isRef(inv.client)) problems.push(`${at(where, "client")} must be written as repoId:path`);
+        needList(inv, where, "bannedIn", { refs: true });
+        break;
+      case "pattern-ban":
+        needPattern(inv, where);
+        needList(inv, where, "in");
+        needList(inv, where, "exceptIn", { optional: true });
+        break;
+      case "call-budget":
+        needString(inv, where, "plane");
+        if (typeof inv.perRequest !== "number" || !Number.isFinite(inv.perRequest) || inv.perRequest < 0) {
+          problems.push(`${at(where, "perRequest")} must be a number of calls`);
+        }
+        if (inv.command !== null && !nonEmptyString(inv.command)) {
+          problems.push(`${at(where, "command")} must be a command or null`);
+        }
+        break;
+      case "review":
+        needString(inv, where, "rule");
+        break;
+      case "command":
+        needString(inv, where, "repo");
+        needString(inv, where, "command");
+        break;
+    }
+  });
+
+  const forbidden = profile?.forbidden ?? [];
+  if (!Array.isArray(forbidden)) problems.push("forbidden must be a list");
+  else forbidden.forEach((f, i) => {
+    const where = `forbidden[${i}]`;
+    if (!isObj(f)) return problems.push(`${where} must be an object`);
+    needString(f, where, "id");
+    needString(f, where, "rule");
+    needPattern(f, where);
+    needList(f, where, "in");
+  });
+  return problems;
+}

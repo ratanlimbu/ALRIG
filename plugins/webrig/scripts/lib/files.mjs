@@ -40,21 +40,31 @@ function walk(root, rel, out) {
   }
 }
 
-/** Repo-relative POSIX paths of tracked plus untracked-not-ignored files; memoised per root. */
+/**
+ * Repo-relative POSIX paths of tracked plus untracked-not-ignored files, without tracked files
+ * deleted from disk; memoised per root. Returns a copy, so callers cannot change the cache.
+ */
 export function listRepoFiles(root) {
-  if (cache.has(root)) return cache.get(root);
+  if (cache.has(root)) return [...cache.get(root)];
   let files = null;
-  const r = spawnSync("git", ["-C", root, "ls-files", "-co", "--exclude-standard", "-z"],
+  // -t tags each entry; a tracked file deleted from disk is listed again under R by -d.
+  const r = spawnSync("git", ["-C", root, "ls-files", "-cod", "-t", "--exclude-standard", "-z"],
     { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
   if (!r.error && r.status === 0) {
-    files = [...new Set(r.stdout.split("\0").filter(Boolean))].sort();
+    const present = new Set();
+    const deleted = new Set();
+    for (const entry of r.stdout.split("\0")) {
+      if (entry.length < 3 || entry[1] !== " ") continue;
+      (entry[0] === "R" ? deleted : present).add(entry.slice(2));
+    }
+    files = [...present].filter((f) => !deleted.has(f)).sort();
   } else {
     files = [];
     walk(root, "", files);
     files.sort();
   }
   cache.set(root, files);
-  return files;
+  return [...files];
 }
 
 /** Repo-relative POSIX paths of gitlinks (submodules and embedded repos) in the index; memoised per root. */
