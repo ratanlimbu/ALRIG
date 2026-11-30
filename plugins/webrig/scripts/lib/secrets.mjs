@@ -1,5 +1,6 @@
 // Secret-file globs, secret text patterns and redaction. Node 22+, no dependencies.
 import { realpathSync } from "node:fs";
+import { posix } from "node:path";
 import { matchAny, matchGlob, toPosix, defaultCaseInsensitive } from "./glob.mjs";
 
 export const DEFAULT_SECRET_GLOBS = [
@@ -20,7 +21,7 @@ export const INLINE_SECRET_REGEXES = [
 export const SECRET_PATTERNS = [
   { id: "entra-client-secret", regex: /[A-Za-z0-9_~.]{3}\dQ~[A-Za-z0-9_~.\-]{31,34}/ },
   { id: "connection-string-key", regex: /(?:AccountKey|SharedAccessKey|Password|Pwd)=[^;'"\s]{8,}/i },
-  { id: "bearer-jwt", regex: /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
+  { id: "bearer-jwt", regex: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
   { id: "private-key", regex: /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----/ },
   { id: "pem-block", regex: /-----BEGIN [A-Z ]+-----/ },
   { id: "publish-profile-password", regex: /userPWD="[^"]+"/ },
@@ -38,9 +39,15 @@ function isDefaultSecret(path) {
   return matchAny(DEFAULT_SECRET_GLOBS, base, { caseInsensitive: true });
 }
 
+/** Normalise separators and dot segments, so a path that does not exist yet cannot dodge a glob. */
+function normalize(p) {
+  const n = posix.normalize(toPosix(p));
+  return n.length > 1 ? n.replace(/\/+$/, "") : n;
+}
+
 function relativeTo(root, path) {
-  const p = toPosix(path);
-  const r = toPosix(root).replace(/\/+$/, "");
+  const p = normalize(path);
+  const r = normalize(root).replace(/\/+$/, "");
   const ci = defaultCaseInsensitive();
   const head = p.slice(0, r.length + 1);
   const want = r + "/";
@@ -54,9 +61,13 @@ function isExtraSecret(path, extraGlobs, workspaceRoot) {
   return rel !== null && matchAny(extraGlobs, rel, { caseInsensitive: defaultCaseInsensitive() });
 }
 
-/** True when the path, or what it resolves to, is a secret file. Never throws. */
-export function isSecretPath(absPath, opts = {}) {
+/** True when the path, or what it resolves to, is a secret file. Never throws; fails closed. */
+export function isSecretPath(absPath, opts) {
+  let byDefault = false;
+  try { byDefault = isDefaultSecret(String(absPath)); } catch { /* keep false */ }
+  if (byDefault) return true;
   try {
+    opts = opts ?? {};
     const candidates = [String(absPath)];
     try {
       const real = realpathSync.native(String(absPath));
@@ -71,7 +82,7 @@ export function isSecretPath(absPath, opts = {}) {
       isExtraSecret(c, opts.extraGlobs, opts.workspaceRoot) ||
       (i > 0 && workspaceReal && isExtraSecret(c, opts.extraGlobs, workspaceReal)));
   } catch {
-    return false;
+    return byDefault;
   }
 }
 
@@ -80,11 +91,22 @@ function globalOf(regex) {
   return new RegExp(regex.source, flags);
 }
 
-function matchRanges(text) {
+// A key block is secret through its END line; with no END line, to the end of the input.
+function blockEnd(text, matchText, from) {
+  const label = /^-----BEGIN ([A-Z ]+)-----/.exec(matchText);
+  if (!label) return from;
+  const endMark = "-----END " + label[1] + "-----";
+  const at = text.indexOf(endMark, from);
+  return at < 0 ? text.length : at + endMark.length;
+}
+
+function matchRanges(text, extendBlocks = false) {
   const out = [];
   for (const { id, regex } of SECRET_PATTERNS) {
     for (const m of text.matchAll(globalOf(regex))) {
-      out.push({ id, index: m.index, end: m.index + m[0].length });
+      let end = m.index + m[0].length;
+      if (extendBlocks && (id === "private-key" || id === "pem-block")) end = blockEnd(text, m[0], end);
+      out.push({ id, index: m.index, end });
     }
   }
   return out.sort((a, b) => a.index - b.index || b.end - a.end);
@@ -101,7 +123,7 @@ export function redact(text) {
   let out = "";
   let pos = 0;
   let curEnd = -1;
-  for (const r of matchRanges(s)) {
+  for (const r of matchRanges(s, true)) {
     if (r.index < curEnd) { curEnd = Math.max(curEnd, r.end); continue; }
     if (curEnd >= 0) { pos = curEnd; }
     out += s.slice(pos, r.index) + "[redacted]";

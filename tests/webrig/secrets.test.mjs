@@ -88,7 +88,53 @@ test("redact replaces each match", () => {
 
 test("redact leaves no fragment of overlapping matches", () => {
   const hdr = "-----BEGIN " + "RSA PRIVATE KEY-----";
-  assert.equal(redact("a " + hdr + " b"), "a [redacted] b");
+  assert.equal(redact("a " + hdr + " b"), "a [redacted]");
   const both = "Pass" + "word=" + rep("q", 12) + "ey" + "J" + rep("a", 12) + ".ey" + "J" + rep("b", 12) + "." + rep("c", 12);
   assert.ok(!/q{4}|a{4}|c{4}/.test(redact(both)));
+});
+
+test("isSecretPath fails closed when opts is null", () => {
+  assert.equal(isSecretPath("/r/.env", null), true);
+  assert.equal(isSecretPath("/r/readme.md", null), false);
+});
+
+test("extra globs see through unnormalised paths that do not exist", () => {
+  const o = { extraGlobs: ["deploy/*.json"], workspaceRoot: "/ws" };
+  assert.ok(isSecretPath("/ws/./deploy/a.json", o));
+  assert.ok(isSecretPath("/ws/x/../deploy/a.json", o));
+  assert.ok(isSecretPath("/ws//deploy/a.json", o));
+  assert.ok(!isSecretPath("/ws/deploy/../other/a.json", o));
+});
+
+test("redact removes a whole PEM block, body and END line", () => {
+  const body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC";
+  const blk = "-----BEGIN " + "RSA PRIVATE KEY-----\n" + body + "\n" + "-----END " + "RSA PRIVATE KEY-----";
+  const out = redact(blk + "\nafter");
+  assert.equal(out, "[redacted]\nafter");
+  assert.ok(!out.includes(body));
+  const cert = "-----BEGIN " + "CERTIFICATE-----\n" + body + "\n-----END " + "CERTIFICATE-----";
+  assert.equal(redact("a " + cert + " b"), "a [redacted] b");
+});
+
+test("redact with no END line redacts to the end of the input", () => {
+  const body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC";
+  assert.equal(redact("x\n-----BEGIN " + "PRIVATE KEY-----\n" + body + "\nmore"), "x\n[redacted]");
+});
+
+test("redact is linear on JWT-like input and still redacts a JWT", () => {
+  const t0 = Date.now();
+  redact("eyJ".repeat(3e4));
+  assert.ok(Date.now() - t0 < 500, "took " + (Date.now() - t0) + " ms");
+  const jwt = "ey" + "J" + "a".repeat(12) + ".ey" + "J" + "b".repeat(12) + "." + "c".repeat(12);
+  assert.equal(redact("t " + jwt + " u"), "t [redacted] u");
+});
+
+test("redact handles two distinct ranges and a partial overlap", () => {
+  const k = "Account" + "Key=" + "a".repeat(20);
+  assert.equal(redact(k + ";" + k), "[redacted];[redacted]");
+  // a connection-string key running into a JWT: one merged range, no fragment
+  const jwt = "ey" + "J" + "a".repeat(12) + ".ey" + "J" + "b".repeat(12) + "." + "c".repeat(12);
+  const mixed = "Pass" + "word=" + "z".repeat(10) + "!" + jwt;
+  const out = redact("[" + mixed + "]");
+  assert.ok(!/z{4}|a{4}|b{4}|c{4}/.test(out));
 });
