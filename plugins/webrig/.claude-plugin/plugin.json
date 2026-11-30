@@ -1,0 +1,9 @@
+{
+  "name": "webrig",
+  "version": "0.1.0",
+  "description": "WEBRIG: profile, guards and static checks for the web, API and integration tiers of a Business Central-backed product.",
+  "author": { "name": "Ratan Limbu" },
+  "license": "MIT",
+  "repository": "https://github.com/ratanlimbu/alrig",
+  "keywords": ["business-central", "react", "express", "entra", "code-review"]
+}

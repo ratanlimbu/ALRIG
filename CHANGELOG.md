@@ -3,6 +3,15 @@
 Versions follow the `version` field in `plugins/alrig/.claude-plugin/plugin.json`. Claude Code
 offers an update only when that field changes, so every release bumps it.
 
+## webrig 0.1.0 — unreleased
+
+A second plugin, `webrig`, in this marketplace: profile, guards and static checks for the web, API
+and integration tiers of a Business Central-backed product. Versioned separately from `alrig`.
+
+- Plugin scaffold, structural lint (`tests/webrig/lint.mjs`) and a test harness
+  (`tests/webrig/helpers.mjs`), with a CI job on Linux, Windows and macOS.
+- The design moved to `docs/webrig/DESIGN.md`.
+
 ## 0.4.0
 
 Code scanning, ruleset enforcement and credential handling.
