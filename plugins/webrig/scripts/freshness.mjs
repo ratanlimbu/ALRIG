@@ -50,7 +50,7 @@ export function checkFreshness(ws) {
   const profile = ws.profile ?? {};
   const schema = profile.schemaVersion;
   if (typeof schema === "number" && schema > SUPPORTED_SCHEMA) {
-    return { fatal: `This profile was written by a newer WEBRIG (schema ${schema}). Update the plugin.`, results: [] };
+    return { fatal: `This profile was written by a newer WEBRIG (schema ${schema}); update the plugin and run again.`, results: [] };
   }
   const results = [];
   for (const repo of ws.repos) {

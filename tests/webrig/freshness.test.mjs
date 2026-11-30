@@ -36,7 +36,7 @@ test("a stale call-ban client gives profile.stale; a planned one does not", (t) 
 test("a newer schema version is fatal with no results", (t) => {
   const ws = workspace(t, { api: { "a.ts": "x\n" } }, { schemaVersion: 2 });
   const r = checkFreshness(ws);
-  assert.equal(r.fatal, "This profile was written by a newer WEBRIG (schema 2). Update the plugin.");
+  assert.equal(r.fatal, "This profile was written by a newer WEBRIG (schema 2); update the plugin and run again.");
   assert.deepEqual(r.results, []);
 });
 
