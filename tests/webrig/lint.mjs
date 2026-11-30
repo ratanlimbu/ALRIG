@@ -8,10 +8,11 @@
 //   5  scripts/guard.mjs has no static import
 //   6  every script hooks.json names exists
 //   7  every skill's `version:` equals the plugin version
+//   8  SECRET_PATTERNS ids and gitleaks-web.toml rule ids agree
 
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { join, dirname, resolve, relative, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const PLUGIN = join(ROOT, "plugins", "webrig");
@@ -122,6 +123,25 @@ for (const f of files.filter((p) => /skills[\/][^\/]+[\/]SKILL\.md$/.test(p))) {
   const fm = frontmatter(readFileSync(f, "utf8"));
   if (!fm || fm.version !== version) {
     fail("7", `${rel(f)} has version ${fm ? fm.version : "(no frontmatter)"}, plugin is ${version}`);
+  }
+}
+
+// 8 ------------------------------------------------------------ secret patterns match gitleaks rules
+{
+  const secretsPath = join(PLUGIN, "scripts", "lib", "secrets.mjs");
+  const tomlPath = join(PLUGIN, "config", "gitleaks-web.toml");
+  if (existsSync(secretsPath) && existsSync(tomlPath)) {
+    const mod = await import(pathToFileURL(secretsPath).href);
+    const ids = new Set(mod.SECRET_PATTERNS.map((p) => p.id));
+    const tomlIds = new Set([...readFileSync(tomlPath, "utf8").matchAll(/^id\s*=\s*"([a-z0-9-]+)"/gm)].map((m) => m[1]));
+    for (const id of ids) {
+      if (!tomlIds.has(id)) fail("8", `secrets.mjs has pattern ${id}, which gitleaks-web.toml lacks`);
+    }
+    for (const id of tomlIds) {
+      if (!ids.has(id)) fail("8", `gitleaks-web.toml has rule ${id}, which secrets.mjs lacks`);
+    }
+  } else {
+    fail("8", "scripts/lib/secrets.mjs or config/gitleaks-web.toml is missing");
   }
 }
 
