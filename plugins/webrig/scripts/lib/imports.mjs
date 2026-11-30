@@ -185,16 +185,19 @@ function readTsconfig(path) {
   return tsconfigCache.get(path);
 }
 
-function parseTsconfig(path) {
-  const text = readText(path);
-  if (text === null) return null;
+/** JSON text that may carry a BOM, comments and trailing commas (tsconfig, editor workspaces), as data; null when it does not parse. */
+export function parseJsonc(text) {
+  if (typeof text !== "string") return null;
   try {
-    const code = blankNonCode(text.replace(/^\uFEFF/, "")).replace(/,(\s*[}\]])/g, "$1");
-    const data = JSON.parse(code);
-    return data && typeof data === "object" ? data : null;
+    return JSON.parse(blankNonCode(text.replace(/^\uFEFF/, "")).replace(/,(\s*[}\]])/g, "$1"));
   } catch {
     return null;
   }
+}
+
+function parseTsconfig(path) {
+  const data = parseJsonc(readText(path));
+  return data && typeof data === "object" ? data : null;
 }
 
 /**

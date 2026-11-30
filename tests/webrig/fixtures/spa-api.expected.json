@@ -16,7 +16,11 @@
       "spa": { "framework": "react", "version": "^18.3.1", "bundler": "vite" },
       "api": { "runtime": "node", "framework": "express", "version": "^4.21.0" }
     },
-    "architecture": { "sources": [], "adrDir": "app:docs/adr", "registers": {} },
+    "architecture": {
+      "sources": [ { "path": "app:docs/adr/0001-record-architecture.md", "describes": null } ],
+      "adrDir": "app:docs/adr",
+      "registers": {}
+    },
     "contract": { "path": "app:packages/contract", "style": null },
     "bc": null,
     "partners": [],
@@ -28,10 +32,11 @@
   },
   "evidence": {
     "/architecture/adrDir": "Directory named adr holding 1 file named NNNN-*.md",
+    "/architecture/sources/0": "File name mentions architecture, decisions or ADR",
     "/commands/app": "package.json scripts lint, test, typecheck; lockfile package-lock.json",
     "/contract/path": "Directory named contract",
     "/infra/settingsSource": "app:.env.example",
-    "/level": "ADR directory app:docs/adr",
+    "/level": "ADR directory app:docs/adr; Architecture source app:docs/adr/0001-record-architecture.md",
     "/repos/0": "The directory scanned",
     "/repos/0/tierPaths": "package.json workspaces: apps/*, packages/*",
     "/repos/0/tiers": "react in apps/web/package.json; directory packages/contract; express in apps/api/package.json",

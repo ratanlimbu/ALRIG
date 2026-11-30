@@ -10,6 +10,7 @@ import { isSecretPath, redact } from "./lib/secrets.mjs";
 import { matchAny, toPosix, defaultCaseInsensitive } from "./lib/glob.mjs";
 import { listRepoFiles, readText, isSourceFile } from "./lib/files.mjs";
 import { SUPPORTED_SCHEMA } from "./lib/profile.mjs";
+import { parseJsonc } from "./lib/imports.mjs";
 
 const TIER_ORDER = ["spa", "contract", "domain", "api", "worker"];
 const WORKER_PACKAGES = ["bullmq", "bull", "node-cron", "cron", "agenda", "@azure/service-bus", "amqplib", "kafkajs"];
@@ -32,6 +33,8 @@ const REGISTER_PREFIXES = [
   ["D", /^D(\d+)$/], ["ADR-", /^ADR-(\d+)$/], ["R", /^R(\d+)$/], ["N", /^N(\d+)$/], ["P", /^P(\d+)$/],
 ];
 const SECRET_WALK_DEPTH = 8;
+// Entries the secret-file walk examines before it stops, so a workspace root such as a home directory stays cheap.
+const SECRET_WALK_ENTRIES = 20_000;
 
 const MISSING_WHY = {
   "specs.dir": "A written spec needs a directory, and a change in the sign-off scope stops before implementation without one.",
@@ -48,51 +51,6 @@ const MISSING_WHY = {
 function readSafe(abs) {
   if (isSecretPath(abs)) return null;
   return readText(abs);
-}
-
-/** Parse JSON, allowing the comments and trailing commas tsconfig and workspace files carry. */
-function parseJsonc(text) {
-  if (text === null) return null;
-  const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-  try { return JSON.parse(src); } catch { /* try the lenient form */ }
-  let bare = "";
-  for (let i = 0, inString = false; i < src.length; i++) {
-    const c = src[i];
-    if (inString) {
-      bare += c;
-      if (c === "\\") bare += src[++i] ?? "";
-      else if (c === '"') inString = false;
-    } else if (c === '"') {
-      inString = true;
-      bare += c;
-    } else if (c === "/" && src[i + 1] === "/") {
-      while (i < src.length && src[i] !== "\n") i++;
-      bare += "\n";
-    } else if (c === "/" && src[i + 1] === "*") {
-      const end = src.indexOf("*/", i + 2);
-      i = end < 0 ? src.length : end + 1;
-    } else {
-      bare += c;
-    }
-  }
-  let out = "";
-  for (let i = 0, inString = false; i < bare.length; i++) {
-    const c = bare[i];
-    if (inString) {
-      out += c;
-      if (c === "\\") out += bare[++i] ?? "";
-      else if (c === '"') inString = false;
-      continue;
-    }
-    if (c === '"') inString = true;
-    if (c === ",") {
-      let j = i + 1;
-      while (j < bare.length && /\s/.test(bare[j])) j++;
-      if (bare[j] === "}" || bare[j] === "]") continue;
-    }
-    out += c;
-  }
-  try { return JSON.parse(out); } catch { return null; }
 }
 
 const readJson = (abs) => parseJsonc(readSafe(abs));
@@ -392,14 +350,15 @@ function architectureOf(repos) {
   for (const repo of repos) {
     for (const f of repo.files) {
       if (inNodeModules(f) || !DOC_FILE.test(f)) continue;
+      const abs = join(repo.abs, ...segments(f));
+      // A secret file is never a source: sources are read later.
+      if (isSecretPath(abs)) continue;
       const isHtml = /\.html$/i.test(f);
-      const adr = inAdrDir(repo, f);
       const byName = ARCHITECTURE_NAME.test(base(f));
-      const text = readSafe(join(repo.abs, ...segments(f)));
-      if (adr) {
-        if (text !== null) adrIds.push(...registerIds(text, isHtml));
-        continue;
-      }
+      const text = readSafe(abs);
+      // An ADR file's ids feed the registers, but not the decision register that sets the platform level.
+      const adr = inAdrDir(repo, f);
+      if (adr && text !== null) adrIds.push(...registerIds(text, isHtml));
       let why = null;
       if (byName) why = "File name mentions architecture, decisions or ADR";
       else if (text !== null && ARCHITECTURE_NAME.test(firstHeading(text, isHtml) ?? "")) {
@@ -408,7 +367,7 @@ function architectureOf(repos) {
       if (!why) continue;
       const path = `${repo.id}:${f}`;
       sources.push({ path, why });
-      if (text !== null) {
+      if (text !== null && !adr) {
         const ids = registerIds(text, isHtml);
         sourceIds.push(...ids);
         if (ids.some((id) => /^(D|ADR-)\d+$/.test(id))) decisionFiles.push(path);
@@ -428,24 +387,32 @@ function architectureOf(repos) {
 
 // ------------------------------------------------------------------ secrets
 
-/** Secret-file names (extended set) outside every repo under `root`. Names only. */
-function secretFilesOutsideRepos(root) {
+/**
+ * Secret-file names (extended set) outside every repo under `root`. Names only. Dot-directories
+ * and node_modules are skipped; the walk stops after `budget` entries and reports it was cut short.
+ */
+function secretFilesOutsideRepos(root, budget) {
   const out = [];
+  let seen = 0;
+  let cutShort = false;
   const walk = (abs, rel, depth) => {
-    if (depth > SECRET_WALK_DEPTH || existsSync(join(abs, ".git"))) return;
+    if (cutShort || depth > SECRET_WALK_DEPTH || existsSync(join(abs, ".git"))) return;
     let entries;
     try { entries = readdirSync(abs, { withFileTypes: true }); } catch { return; }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const e of entries) {
+      if (++seen > budget) { cutShort = true; return; }
       const childRel = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) {
-        if (e.name !== "node_modules" && e.name !== ".git") walk(join(abs, e.name), childRel, depth + 1);
+        if (e.name !== "node_modules" && !e.name.startsWith(".")) walk(join(abs, e.name), childRel, depth + 1);
+        if (cutShort) return;
       } else if (e.isFile() && matchAny(EXTRA_SECRET_GLOBS, e.name, { caseInsensitive: true })) {
         out.push(childRel);
       }
     }
   };
   walk(root, "", 0);
-  return out.sort();
+  return { files: out.sort(), cutShort };
 }
 
 // ------------------------------------------------------------------ detect
@@ -453,9 +420,10 @@ function secretFilesOutsideRepos(root) {
 /**
  * Propose a profile for the repo at `dir`.
  * @param {string} dir
+ * @param {{ secretWalkEntries?: number }} [opts] entry budget for the secret-file walk (tests lower it)
  * @returns {{ proposal: object, evidence: Record<string,string>, missing: { key: string, recommended: unknown, why: string }[] }}
  */
-export function detect(dir) {
+export function detect(dir, opts = {}) {
   const root = realDir(resolve(dir));
   const ev = {};
 
@@ -621,8 +589,13 @@ export function detect(dir) {
   else ev["/infra/settingsSource"] = "No *.bicep, *.tf or .env.example found";
 
   // Secret files outside every repo, by name.
-  const secretFiles = secretFilesOutsideRepos(workspaceRoot === "." ? root : dirname(root));
+  const budget = opts.secretWalkEntries ?? SECRET_WALK_ENTRIES;
+  const secretWalk = secretFilesOutsideRepos(workspaceRoot === "." ? root : dirname(root), budget);
+  const secretFiles = secretWalk.files;
   secretFiles.forEach((_, i) => { ev[`/secrets/files/${i}`] = "Outside every repo; name only, not read"; });
+  if (secretWalk.cutShort) {
+    ev["/secrets/files"] = `The secret-file search stopped after ${budget} entries; files beyond them were not checked`;
+  }
 
   // Commands.
   const commands = {};
@@ -692,7 +665,7 @@ if (invoked && invoked === pathKey(fileURLToPath(import.meta.url))) {
     try {
       process.stdout.write(JSON.stringify(detect(target), null, 2) + "\n");
     } catch (e) {
-      process.stderr.write(`Detection stopped on an unexpected error (${String(e?.message ?? e).split("\n")[0]}); run it again, and report it if it repeats.\n`);
+      process.stderr.write(`Detection stopped on an unexpected error (${redact(String(e?.message ?? e).split("\n")[0])}); run it again, and report it if it repeats.\n`);
       process.exitCode = 2;
     }
   }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { FIXTURES, PLUGIN, materialise, runNode, tempDir, initRepo } from "./helpers.mjs";
+import { FIXTURES, PLUGIN, materialise, runNode, tempDir, initRepo, writeTree } from "./helpers.mjs";
 import { detect } from "../../plugins/webrig/scripts/detect.mjs";
 
 const DETECT = join(PLUGIN, "scripts", "detect.mjs");
@@ -76,6 +76,36 @@ test("materialise restores renamed files, drops markers and makes each marked di
     assert.ok(existsSync(join(platform, repo, ".git")), repo);
   }
   assert.ok(!existsSync(join(platform, ".git")));
+});
+
+test("a committed secret file is never read: no BC call, source or register comes from one", (t) => {
+  const ws = tempDir("wr-detect-", t);
+  const envName = ".e" + "nv";
+  initRepo(ws, {
+    "package.json": JSON.stringify({ dependencies: { express: "^4.21.0" } }),
+    [`src/${envName}.ts`]: "export const url = \"/api/v2.0/companies\";\n",
+    [`docs/${envName}.architecture.md`]: "| D1 | a |\n| D2 | b |\n| D3 | c |\n",
+  });
+  const { proposal, evidence } = detect(ws);
+  assert.equal(proposal.bc, null, "a BC call was read from a secret file");
+  assert.deepEqual(proposal.architecture, { sources: [], adrDir: null, registers: {} });
+  assert.equal(proposal.level, "app");
+  const text = JSON.stringify(evidence);
+  assert.ok(!text.includes(`${envName}.ts`) && !text.includes(`${envName}.architecture`), text);
+});
+
+test("the secret-file walk stops at its entry budget and says so", (t) => {
+  const ws = tempDir("wr-detect-", t);
+  initRepo(join(ws, "fabrikam-api"), { "package.json": JSON.stringify({ name: "fabrikam-api" }) });
+  initRepo(join(ws, "fabrikam-bc"), { "app.json": JSON.stringify({ name: "Fabrikam Core", publisher: "Fabrikam", idRanges: [] }) });
+  initRepo(join(ws, "fabrikam-bc2"), { "app.json": JSON.stringify({ name: "Fabrikam Core", publisher: "Fabrikam", idRanges: [] }) });
+  writeTree(ws, { "zz-deploy/app.PublishSettings": "<publishData />\n", ".cache/b.pfx": "x\n" });
+  const full = detect(join(ws, "fabrikam-api"));
+  assert.deepEqual(full.proposal.secrets.files, ["zz-deploy/app.PublishSettings"], "a dot-directory was walked");
+  assert.equal(full.evidence["/secrets/files"], undefined);
+  const cut = detect(join(ws, "fabrikam-api"), { secretWalkEntries: 3 });
+  assert.deepEqual(cut.proposal.secrets.files, []);
+  assert.equal(cut.evidence["/secrets/files"], "The secret-file search stopped after 3 entries; files beyond them were not checked");
 });
 
 test("pnpm-workspace.yaml packages give tierPaths", (t) => {
