@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { tempDir, initRepo } from "./helpers.mjs";
 import { openWorkspace } from "../../plugins/webrig/scripts/lib/profile.mjs";
 import { runSecretScan } from "../../plugins/webrig/scripts/secret-scan.mjs";
@@ -30,7 +31,7 @@ test("with PATH empty the scan is UNVERIFIED and says gitleaks is not installed"
       ["secrets.scan", "UNVERIFIED", "gitleaks is not installed, so the secret scan did not run."]);
   } finally {
     for (const k of Object.keys(process.env)) if (k.toUpperCase() === "PATH") delete process.env[k];
-    process.env[keys[0] ?? "PATH"] = saved;
+    if (saved !== undefined) process.env[keys[0] ?? "PATH"] = saved;
   }
 });
 
@@ -47,4 +48,58 @@ test("a private key gives a FAIL with the rule id and no key text", { skip: !HAS
   const json = JSON.stringify(res);
   assert.ok(!json.includes("PRIVATE KEY"), json);
   assert.ok(!json.includes("MIIEvQIBADAN"), json);
+});
+
+// A stub gitleaks (a node script run through the test hook): `version` succeeds, `dir` exits with `code`
+// and writes `report` (when given) to --report-path.
+function stub(t, code, report) {
+  const file = join(tempDir("wr-stub-", t), "stub.mjs");
+  writeFileSync(file, [
+    "import { writeFileSync } from 'node:fs';",
+    "const a = process.argv.slice(2);",
+    "if (a[0] === 'version') process.exit(0);",
+    `const r = ${JSON.stringify(report ?? null)};`,
+    "if (r !== null) writeFileSync(a[a.indexOf('--report-path') + 1], r);",
+    `process.exit(${code});`,
+  ].join("\n"));
+  return [process.execPath, file];
+}
+
+const FAILED = "gitleaks failed on repo api, so the secret scan did not run there.";
+
+test("exit 1 with no report is UNVERIFIED, never clean", (t) => {
+  const ws = workspace(t, { "a.txt": "x\n" });
+  const res = runSecretScan(ws, { gitleaks: stub(t, 1) });
+  assert.deepEqual(res.map((r) => [r.id, r.status, r.reason]), [["secrets.scan", "UNVERIFIED", FAILED]]);
+});
+
+test("exit 1 with an unparsable or empty report is UNVERIFIED", (t) => {
+  const ws = workspace(t, { "a.txt": "x\n" });
+  for (const report of ["{not json", "[]", "{}"]) {
+    const res = runSecretScan(ws, { gitleaks: stub(t, 1, report) });
+    assert.deepEqual(res.map((r) => r.status), ["UNVERIFIED"], report);
+  }
+});
+
+test("exit 2 is UNVERIFIED", (t) => {
+  const ws = workspace(t, { "a.txt": "x\n" });
+  const res = runSecretScan(ws, { gitleaks: stub(t, 2) });
+  assert.deepEqual(res.map((r) => [r.status, r.reason]), [["UNVERIFIED", FAILED]]);
+});
+
+test("exit 0 with no report is clean; a finding with an absolute File is repo-relative", (t) => {
+  const ws = workspace(t, { "a.txt": "x\n" });
+  assert.deepEqual(runSecretScan(ws, { gitleaks: stub(t, 0) }), []);
+  const abs = join(ws.repos[0].root, "src", "k.txt");
+  const res = runSecretScan(ws, { gitleaks: stub(t, 1, JSON.stringify([{ File: abs, StartLine: 3 }])) });
+  assert.deepEqual(res.map((r) => [r.status, r.file, r.line, r.evidence]), [["FAIL", "src/k.txt", 3, "unknown-rule"]]);
+});
+
+test("a gitleaks that is present but fails its version probe is not reported as missing", (t) => {
+  const ws = workspace(t, { "a.txt": "x\n" });
+  const file = join(tempDir("wr-stub-", t), "bad.mjs");
+  writeFileSync(file, "process.exit(3);\n");
+  const res = runSecretScan(ws, { gitleaks: [process.execPath, file] });
+  assert.equal(res.length, 1);
+  assert.match(res[0].reason, /^gitleaks did not run correctly/);
 });
