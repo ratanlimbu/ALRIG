@@ -155,10 +155,28 @@ test("an existing forbidden match does not block an unrelated edit; a repoId:pat
   assert.equal(guard(root, ...edit(root, "apps/web/x.ts", "const v = 1;", "const v = \"" + BC_HOST + "\";")).code, 2);
 });
 
-test("an invalid forbidden regex is skipped", (t) => {
-  const profile = { ...FORBIDDEN_PROFILE, forbidden: [{ id: "bad", pattern: "([", in: ["spa"] }] };
+test("an invalid forbidden regex blocks with the profile message; the profile itself stays writable", (t) => {
+  const profile = { ...FORBIDDEN_PROFILE, forbidden: [{ id: "bad", rule: "r", pattern: "([", in: ["spa"] }] };
   const { root } = profiled(t, profile, { "apps/web/x.ts": "x\n" });
-  assert.equal(guard(root, ...write(root, "apps/web/x.ts", "([\n")).code, 0);
+  const r = guard(root, ...write(root, "apps/web/x.ts", "y\n"));
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /cannot be applied \(forbidden\[0\]\.pattern is not a valid regular expression\); fix it or run \/webrig:scan\./);
+  assert.equal(guard(root, ...write(root, ".claude/webrig.json", "{ \"schemaVersion\": 1 }")).code, 0);
+});
+
+test("an import-ban whose module is not a string blocks with the profile message", (t) => {
+  const inv = { id: "x", source: "D1", kind: "import-ban", module: 5, allowedIn: [] };
+  const { root } = profiled(t, { repos: [{ id: "api", path: "." }], invariants: [inv] });
+  const r = guard(root, ...write(root, "src/a.ts", "export const a = 2;\n"));
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /cannot be applied \(invariants\[0\]\.module must be a non-empty string\)/);
+});
+
+test("a profile whose top level is not an object blocks with the full reason", (t) => {
+  const { root } = repo(t, { ".claude/webrig.json": "[1]" });
+  const r = guard(root, ...write(root, "src/z.ts", "x"));
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /cannot be applied \(not valid JSON at line 1, column 1: the top level must be an object\)/);
 });
 
 // ---------------------------------------------------------------- invariants
@@ -181,7 +199,7 @@ test("import-ban with no allowedIn says the module is allowed nowhere", (t) => {
   const { root } = profiled(t, API([{ ...REDIS_BAN, allowedIn: [] }]));
   const r = guard(root, ...write(root, "src/a.ts", "import \"redis\";\n"));
   assert.equal(r.code, 2, r.stderr);
-  assert.match(r.stderr, /allows it nowhere\. Remove the import or change the invariant\./);
+  assert.match(r.stderr, /This edit adds an import of redis, which invariant shared-state-through-interface \(D17\) does not allow anywhere\. Remove the import or change the invariant\./);
 });
 
 test("import-ban: an edit to a file that already imports the module, adding an unrelated line, is allowed", (t) => {
@@ -207,6 +225,13 @@ test("call-ban: a new relative import of the client in a banned path is blocked"
   assert.match(r.stderr, /no-control-plane-on-request-path/);
   assert.equal(guard(root, ...write(root, "src/modules/x/b.ts", "import { h } from \"../../bc/host-client.js\";\n")).code, 2);
   assert.equal(guard(root, ...write(root, "src/other/b.ts", "import { h } from \"../bc/host-client\";\n")).code, 0);
+});
+
+test("call-ban: an import of the client through a tsconfig paths alias is blocked", (t) => {
+  const { root } = profiled(t, API([CALL_BAN]), { "src/bc/host-client.ts": "export {};\n",
+    "tsconfig.json": "{ // aliases\n \"compilerOptions\": { \"paths\": { \"@/*\": [\"src/*\"] } } }\n" });
+  assert.equal(guard(root, ...write(root, "src/modules/x/c.ts", "import { h } from \"@/bc/host-client\";\n")).code, 2);
+  assert.equal(guard(root, ...write(root, "src/modules/x/d.ts", "import { h } from \"@/bc/other\";\n")).code, 0);
 });
 
 test("pattern-ban honours in and exceptIn and judges only what the edit adds", (t) => {

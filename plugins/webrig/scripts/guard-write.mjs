@@ -3,11 +3,11 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve, isAbsolute } from "node:path";
 import { findProfile } from "./lib/lookup.mjs";
-import { loadProfile, openWorkspace, parseRef } from "./lib/profile.mjs";
+import { loadProfile, openWorkspace, parseRef, validateRules } from "./lib/profile.mjs";
 import { SECRET_PATTERNS, isSecretPath, realPathOf, INLINE_SECRET_REGEXES } from "./lib/secrets.mjs";
 import { defaultCaseInsensitive, matchGlob, toPosix } from "./lib/glob.mjs";
 import { SOURCE_EXTENSIONS, isSourceFile } from "./lib/files.mjs";
-import { parseImportsText } from "./lib/imports.mjs";
+import { createResolver, parseImportsText } from "./lib/imports.mjs";
 
 if (process.env.WEBRIG_TEST_THROW === "1") throw new Error("WEBRIG_TEST_THROW");
 
@@ -31,7 +31,7 @@ const importBanText = (inv) => {
   const allowed = asList(inv.allowedIn);
   return allowed.length
     ? `This edit adds an import of ${inv.module}, which invariant ${withSource(inv)} allows only in ${allowed.join(", ")}. Move the code there or change the invariant.`
-    : `This edit adds an import of ${inv.module}, which invariant ${withSource(inv)} allows it nowhere. Remove the import or change the invariant.`;
+    : `This edit adds an import of ${inv.module}, which invariant ${withSource(inv)} does not allow anywhere. Remove the import or change the invariant.`;
 };
 const profileText = (path, reason) =>
   `The WEBRIG profile ${path} cannot be applied (${reason}); fix it or run /webrig:scan.`;
@@ -165,20 +165,6 @@ function refPath(ws, ref) {
   return repo ? join(real(repo.root), ...toPosix(p.glob).split("/").filter(Boolean)) : null;
 }
 
-const JS_TO_TS = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
-
-/** Keys of the files a relative specifier can name, by extension probing (no fs access). */
-function candidates(fromFile, spec) {
-  const base = resolve(dirname(fromFile), spec);
-  const out = [base];
-  for (const ext of SOURCE_EXTENSIONS) out.push(base + ext, join(base, "index" + ext));
-  const lower = base.toLowerCase();
-  for (const [js, tsList] of Object.entries(JS_TO_TS)) {
-    if (lower.endsWith(js)) for (const ts of tsList) out.push(base.slice(0, -js.length) + ts);
-  }
-  return out.map(keyOf);
-}
-
 /** Keys a module path matches: as given, and with an extension or /index added when it has none. */
 function moduleKeys(modulePath) {
   const out = new Set([keyOf(modulePath)]);
@@ -191,15 +177,24 @@ function moduleKeys(modulePath) {
   return out;
 }
 
-const isRelative = (spec) => spec === "." || spec === ".." || spec.startsWith("./") || spec.startsWith("../");
-
-function makeMatcher(ws, target, module) {
+/**
+ * Matcher for import specifiers in the target that name the module: a `repoId:path` module by the
+ * shared resolver (relative paths and tsconfig `paths`, never TypeScript itself on this path),
+ * a package by its name or a subpath of it.
+ */
+function makeMatcher(ws, target, module, resolverOf) {
   const modulePath = module.includes(":") ? refPath(ws, module) : null;
-  if (modulePath) {
-    const keys = moduleKeys(modulePath);
-    return (spec) => isRelative(spec) && candidates(target, spec).some((k) => keys.has(k));
-  }
+  if (modulePath) return pathMatcher(target, modulePath, resolverOf);
   return (spec) => spec === module || spec.startsWith(module + "/");
+}
+
+function pathMatcher(target, modulePath, resolverOf) {
+  const keys = moduleKeys(modulePath);
+  const resolveSpec = resolverOf();
+  return (spec) => {
+    const t = resolveSpec(spec, target);
+    return t.kind === "file" && keys.has(keyOf(t.path));
+  };
 }
 
 // ---------------------------------------------------------------- profile rules
@@ -218,6 +213,8 @@ function profileDecision(ws, target, before, after) {
     }
   }
 
+  let resolver = null;
+  const resolverOf = () => resolver ?? (resolver = createResolver(real(repo.root), null));
   let imports = null;
   const importsOf = () => imports ?? (imports = { before: parseImportsText(before), after: parseImportsText(after) });
   const source = isSourceFile(rel);
@@ -232,15 +229,14 @@ function profileDecision(ws, target, before, after) {
       }
     } else if (inv.kind === "import-ban" && source && nonEmpty(inv.module)) {
       if (inScope(inv.allowedIn, repo, rel, { tiers: false })) continue;
-      const hit = makeMatcher(ws, target, inv.module);
+      const hit = makeMatcher(ws, target, inv.module, resolverOf);
       const { before: b, after: a } = importsOf();
       if (a.some(hit) && !b.some(hit)) return { block: true, message: importBanText(inv) };
     } else if (inv.kind === "call-ban" && source && nonEmpty(inv.client)) {
       if (!inScope(inv.bannedIn, repo, rel, { tiers: false })) continue;
       const clientPath = refPath(ws, inv.client);
       if (!clientPath) continue;
-      const keys = moduleKeys(clientPath);
-      const hit = (spec) => isRelative(spec) && candidates(target, spec).some((k) => keys.has(k));
+      const hit = pathMatcher(target, clientPath, resolverOf);
       const { before: b, after: a } = importsOf();
       if (a.some(hit) && !b.some(hit)) return { block: true, message: callBanText(inv) };
     }
@@ -267,11 +263,8 @@ function profileProblem(profile) {
       if (r.tierPaths !== undefined && !isObj(r.tierPaths)) return `repos[${i}].tierPaths must be an object`;
     }
   }
-  for (const key of ["forbidden", "invariants"]) {
-    if (!Array.isArray(profile[key])) return `${key} must be a list`;
-    const at = profile[key].findIndex((e) => !isObj(e));
-    if (at >= 0) return `${key}[${at}] must be an object`;
-  }
+  const rules = validateRules(profile);
+  if (rules.length) return rules[0];
   if (!isObj(profile.secrets)) return "secrets must be an object";
   if (profile.secrets.files !== undefined && profile.secrets.files !== null && !Array.isArray(profile.secrets.files)) {
     return "secrets.files must be a list";
@@ -283,6 +276,7 @@ function profileProblem(profile) {
 function loadReason(error) {
   const e = String(error ?? "");
   if (/^Profile cannot be read/.test(e)) return "it cannot be read";
+  if (/the top level must be an object$/.test(e)) return e.replace(/^Profile is /, "");
   const m = /^Profile is (not valid JSON at [^:]+)/.exec(e);
   return m ? m[1] : "it is not valid JSON";
 }
