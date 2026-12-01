@@ -127,11 +127,11 @@ const PROJECT_TOML = [
   "[[rules]]",
   "id = \"contoso-token\"",
   "description = \"Contoso service token\"",
-  "regex = \"CONTOSO-[0-9]{8}\"",
+  "regex = \"CONTOSO-[0-9A-Z]{8}\"",
   "keywords = [\"contoso-\"]",
   "",
 ].join("\n");
-const CONTOSO = "CONTOSO-" + "12345678";
+const CONTOSO = "CONTOSO-" + "7Q4K9X2M";
 
 test("a repository's own .gitleaks.toml is used instead of the shipped one", { skip: !HAS_GITLEAKS && "gitleaks is not installed" }, (t) => {
   const plain = workspace(t, { "src/a.txt": "token " + CONTOSO + "\n" });
@@ -139,7 +139,7 @@ test("a repository's own .gitleaks.toml is used instead of the shipped one", { s
   const own = workspace(t, { ".gitleaks.toml": PROJECT_TOML, "src/a.txt": "token " + CONTOSO + "\n" });
   const res = runSecretScan(own);
   assert.deepEqual(res.filter((r) => r.status === "FAIL").map((r) => [r.file, r.evidence]), [["src/a.txt", "contoso-token"]]);
-  assert.ok(!JSON.stringify(res).includes("12345678"));
+  assert.ok(!JSON.stringify(res).includes("7Q4K9X2M"));
 });
 
 test("a version probe that times out says so in one sentence", (t) => {
