@@ -147,6 +147,10 @@ test("--ref checks a sibling out at a paired branch and removes its worktree", (
   assert.equal(r.code, 1, r.stderr);
   assert.deepEqual(fails(r.out, "invariant.web-console").map((x) => [x.repo, x.file, x.line, x.new]),
     [["web", "src/app.ts", 1, true]]);
+  const sarif = JSON.parse(runNode(RUNNER, ["--profile", p.profilePath, "--ref", "web=paired", "--format", "sarif"]).stdout).runs[0];
+  const hit = sarif.results.find((x) => x.ruleId === "invariant.web-console");
+  assert.deepEqual(hit.locations[0].physicalLocation.artifactLocation, { uri: "src/app.ts", uriBaseId: "web" });
+  assert.deepEqual(sarif.originalUriBaseIds, { web: { description: { text: "Repository web" } } });
   assert.equal(git(webRoot, "worktree", "list").split("\n").length, 1);
 });
 
@@ -342,7 +346,7 @@ test("--format sarif parses and has runs[0].results located at the profile", (t)
   assert.equal(sarif.version, "2.1.0");
   assert.ok(Array.isArray(sarif.runs[0].results));
   const err = sarif.runs[0].results.find((x) => x.level === "error");
-  assert.equal(err.locations[0].physicalLocation.artifactLocation.uri, "api/src/b.ts");
+  assert.deepEqual(err.locations[0].physicalLocation.artifactLocation, { uri: "src/b.ts" });
   const located = sarif.runs[0].results.find((x) => x.ruleId === "runner.no-typescript");
   assert.equal(located.locations[0].physicalLocation.artifactLocation.uri, ".claude/webrig.json");
 });

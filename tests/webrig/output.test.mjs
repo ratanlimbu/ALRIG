@@ -24,7 +24,8 @@ test("toSarif header and rules", () => {
   assert.deepEqual(s.runs[0].tool.driver.rules, [{ id: "S4.isolation" }, { id: "S5.x" }]);
 });
 
-const one = (res, extra = {}) => JSON.parse(toSarif({ results: [res], profileRel: ".claude/webrig.json", ...extra })).runs[0].results;
+const run0 = (results, extra = {}) => JSON.parse(toSarif({ results, profileRel: ".claude/webrig.json", primaryRepo: "api", ...extra })).runs[0];
+const one = (res, extra = {}) => run0([res], extra).results;
 
 test("new FAIL is error / new", () => {
   const [x] = one(r({}));
@@ -34,7 +35,20 @@ test("new FAIL is error / new", () => {
   assert.equal(x.message.text, "Bad call.");
   assert.deepEqual(x.partialFingerprints, { "webrig/v1": "f".repeat(32) });
   assert.deepEqual(x.locations[0].physicalLocation,
-    { artifactLocation: { uri: "api/src/a.ts" }, region: { startLine: 3 } });
+    { artifactLocation: { uri: "src/a.ts" }, region: { startLine: 3 } });
+});
+
+test("a result in another repo carries its repo id as uriBaseId, described once in originalUriBaseIds", () => {
+  const run = run0([r({ repo: "web", file: "src/app.ts" }), r({ repo: "web", file: "src/b.ts" }), r({})]);
+  assert.deepEqual(run.results[0].locations[0].physicalLocation.artifactLocation, { uri: "src/app.ts", uriBaseId: "web" });
+  assert.deepEqual(run.results[2].locations[0].physicalLocation.artifactLocation, { uri: "src/a.ts" });
+  assert.deepEqual(run.originalUriBaseIds, { web: { description: { text: "Repository web" } } });
+});
+
+test("with no primary repo every located result carries its repo id", () => {
+  const run = run0([r({})], { primaryRepo: null });
+  assert.deepEqual(run.results[0].locations[0].physicalLocation.artifactLocation, { uri: "src/a.ts", uriBaseId: "api" });
+  assert.equal("originalUriBaseIds" in run0([r({})]), false);
 });
 
 test("new UNVERIFIED is note / new", () => {
@@ -75,7 +89,7 @@ test("location-less result points at the profile, line 1", () => {
 
 test("backslashes in the location become forward slashes", () => {
   const [x] = one(r({ file: ["src", "a.ts"].join(String.fromCharCode(92)) }));
-  assert.equal(x.locations[0].physicalLocation.artifactLocation.uri, "api/src/a.ts");
+  assert.equal(x.locations[0].physicalLocation.artifactLocation.uri, "src/a.ts");
 });
 
 test("secret-shaped evidence is redacted in JSON and SARIF", () => {

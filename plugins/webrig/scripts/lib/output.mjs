@@ -33,25 +33,35 @@ export function toJson({ mode, bases, results }) {
 }
 
 /**
- * SARIF 2.1.0 report with one run.
- * @param {{ results: Result[], profileRel: string, accepted?: { fingerprint: string, reason?: string }[] }} p
+ * SARIF 2.1.0 report with one run. Locations in the primary repo (the profile's own) are plain
+ * repo-relative paths, which code scanning resolves against the checkout; locations in another
+ * repo carry that repo's id as uriBaseId, described in originalUriBaseIds. A result with no
+ * location points at the profile file, `profileRel`, in the primary form.
+ * @param {{ results: Result[], profileRel: string, primaryRepo?: string|null,
+ *   accepted?: { fingerprint: string, reason?: string }[] }} p
  */
-export function toSarif({ results, profileRel, accepted = [] }) {
+export function toSarif({ results, profileRel, primaryRepo = null, accepted = [] }) {
   const reasons = new Map(accepted.map((a) => [a.fingerprint, a.reason]));
   const rules = [];
   const seen = new Set();
   const out = [];
+  const baseIds = {};
+  const posix = (p) => String(p).replaceAll("\\", "/");
   for (const x of results) {
     if (seen.has(x.id) === false) { seen.add(x.id); rules.push({ id: x.id }); }
     if (x.status === "PASS") continue;
     const isNew = x.new === true;
     const located = x.file != null;
-    const uri = located ? [x.repo, x.file].filter((s) => s != null && s !== "").join("/").replaceAll("\\", "/") : profileRel;
+    const artifactLocation = { uri: posix(located ? x.file : profileRel) };
+    if (located && x.repo != null && x.repo !== "" && x.repo !== primaryRepo) {
+      artifactLocation.uriBaseId = x.repo;
+      baseIds[x.repo] = { description: { text: `Repository ${x.repo}` } };
+    }
     const res = {
       ruleId: x.id,
       level: isNew && x.status === "FAIL" ? "error" : "note",
       message: { text: x.reason },
-      locations: [{ physicalLocation: { artifactLocation: { uri }, region: { startLine: located && x.line ? x.line : 1 } } }],
+      locations: [{ physicalLocation: { artifactLocation, region: { startLine: located && x.line ? x.line : 1 } } }],
       partialFingerprints: { "webrig/v1": x.fingerprint },
       baselineState: isNew ? "new" : "unchanged",
     };
@@ -65,7 +75,8 @@ export function toSarif({ results, profileRel, accepted = [] }) {
   return JSON.stringify({
     $schema: SARIF_SCHEMA,
     version: "2.1.0",
-    runs: [{ tool: { driver: { name: "webrig", rules } }, results: out }],
+    runs: [{ tool: { driver: { name: "webrig", rules } },
+      ...(Object.keys(baseIds).length ? { originalUriBaseIds: baseIds } : {}), results: out }],
   }, null, 2);
 }
 
