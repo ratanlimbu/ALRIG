@@ -5,7 +5,9 @@
 // full parser: a construct it cannot fit into a shape is skipped, never reported as another shape.
 //
 // Conventions both paths follow (Task 3's TypeScript path must produce deep-equal Shapes):
-// - Every list is in source order: by start position, an enclosing entry before the ones inside it.
+// - Every list is in source order: by start position, where "start" is the construct's first
+//   non-trivia token (comments and whitespace are trivia). Entries with the same start are ordered
+//   by later end first, so an enclosing entry comes before the ones inside it.
 // - `line` is the line of the construct's first token.
 // - Parentheses, `as`, `satisfies` and the non-null `!` are transparent: `(e as Error).message` is `e.message`.
 // - A call whose receiver is not an identifier path carries `receiver` (an Expr), and `callee` is
@@ -13,17 +15,26 @@
 //   A call with no name at all (`f()()`, `(function () {})()`) is skipped.
 // - `new X(...)` is a call to X. Dynamic `import()` and tagged templates are not calls.
 // - A variable declaration with an initialiser (`const r = Router()`) is an `assigns` entry.
+// - An identifier path starts at an identifier, `this` or `super`: `this.store.get` is ["this","store","get"].
 // - `members` holds every `.name` (or `["name"]`) access on an identifier path, read or written.
+//   A chain longer than 64 links collapses to `other`; its later links are not recorded.
 // - `destructured` holds every object binding pattern (declarations, parameters, catch), with
 //   its property names; a nested pattern is its own entry.
-// - `idents` of a template or `other` are its identifier names, deduplicated, in source order,
-//   property names included, keywords and primitive type names left out.
+// - `idents` are token-based by definition: `identsOf(text)` of the Expr's source text. It keeps
+//   every identifier-shaped token (property names, type names and contextual keywords included),
+//   deduplicated, in source order, except `#private` names, the words in RESERVED and the words in
+//   PRIMITIVE_TYPES (both listed below, exactly). Template substitutions are searched too.
 // - An object with a spread, a computed key, a method or an accessor, and an array with a spread
-//   or a hole, are `other`.
-// - JSX tags are not recognised, but code inside JSX braces is still read.
+//   or a hole, are `other`. So is an object or array with any item the recogniser cannot read.
+// - A numeric object key is normalised as a number: `0x10` is "16", `1e3` is "1000".
+// - JSX tags are not recognised. Their attributes are never read as assignments; code inside JSX
+//   braces is still read.
+// - `partial: true` is added at the top level when recognition stopped early (nesting deeper than
+//   the limits, or an internal error). Shapes found up to that point are kept; later checks may
+//   report UNVERIFIED for such a file. Without an early stop there is no `partial` key.
 // - Shapes share Expr objects (an exported const's value is also its `assigns` value): treat them as read-only.
 
-import { tokenize } from "./js-tokens.mjs";
+import { scanTokens, tokenize } from "./js-tokens.mjs";
 
 /**
  * @typedef {{ kind: "string", value: string, line: number }
@@ -44,20 +55,24 @@ import { tokenize } from "./js-tokens.mjs";
  *   bindings: { local: string, imported: string, specifier: string, line: number }[] }} Shapes
  */
 
-const MAX_DEPTH = 400;
+// Nesting limit, counted per statement list, expression, binary operand and unary operand.
+const MAX_DEPTH = 1000;
 
 // Words that never start an expression.
 const NOT_PRIMARY = new Set([
   "break", "case", "catch", "const", "continue", "debugger", "default", "do", "else", "enum", "export", "extends",
   "finally", "for", "if", "in", "instanceof", "return", "switch", "throw", "try", "var", "while", "with",
 ]);
-// Words left out of `idents` (unless they follow a dot): keywords and primitive type names.
-const NOT_IDENT = new Set([
-  ...NOT_PRIMARY, "class", "delete", "false", "function", "import", "new", "null", "super", "this", "true", "typeof",
-  "void", "yield", "let", "static", "implements", "interface", "package", "private", "protected", "public", "await",
-  "async", "as", "satisfies", "of",
-  "string", "number", "boolean", "any", "unknown", "never", "object", "symbol", "bigint",
+// Left out of `idents`: the ECMAScript reserved words of strict-mode code (literals included)...
+export const RESERVED = new Set([
+  "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum",
+  "export", "extends", "false", "finally", "for", "function", "if", "implements", "import", "in", "instanceof",
+  "interface", "let", "new", "null", "package", "private", "protected", "public", "return", "static", "super", "switch",
+  "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield",
 ]);
+// ...and TypeScript's primitive type keywords.
+export const PRIMITIVE_TYPES = new Set(["any", "bigint", "boolean", "never", "number", "object", "string", "symbol", "unknown"]);
+const MAX_CHAIN = 64;
 const ASSIGN_OPS = new Set(["=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??="]);
 const BINARY = new Map([
   ["??", 1], ["||", 2], ["&&", 3], ["|", 4], ["^", 5], ["&", 6], ["==", 7], ["!=", 7], ["===", 7], ["!==", 7],
@@ -113,11 +128,29 @@ function identsIn(t, s, e, cache) {
   for (let k = s; k < e && k < t.length; k++) {
     const tk = t[k];
     if (tk.type === "ident") {
-      if (tk.value[0] === "#") continue;
-      if (!NOT_IDENT.has(tk.value) || (k > s && (isP(t[k - 1], ".") || isP(t[k - 1], "?.")))) set.add(tk.value);
+      if (tk.value[0] !== "#" && !RESERVED.has(tk.value) && !PRIMITIVE_TYPES.has(tk.value)) set.add(tk.value);
     } else if (tk.type === "template") { for (const x of templateIdents(tk, cache)) set.add(x); }
   }
   return [...set];
+}
+
+/**
+ * The `idents` of a source text, by the rule in the header: every identifier-shaped token except
+ * `#private` names, RESERVED and PRIMITIVE_TYPES, deduplicated, in source order. The TypeScript
+ * path applies it to each node's source text.
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function identsOf(text) {
+  const tokens = tokenize(typeof text === "string" ? text : "");
+  return identsIn(tokens, 0, tokens.length, new WeakMap());
+}
+
+/** An object key as written, with a numeric key normalised as a number (`0x10` is "16"). */
+function keyOf(tok) {
+  if (tok.type !== "number") return tok.value;
+  const n = Number(tok.value.replace(/_/g, "").replace(/n$/, ""));
+  return Number.isNaN(n) ? tok.value : String(n);
 }
 
 function templateIdents(tok, cache) {
@@ -170,7 +203,10 @@ class Recogniser {
     const save = this.lim;
     this.lim = e;
     this.i = s;
-    if (++this.depth > MAX_DEPTH) { this.i = e; }
+    if (++this.depth > MAX_DEPTH) {
+      this.out.partial = true;
+      this.i = e;
+    }
     while (this.i < e) {
       const start = this.i;
       const tk = this.t[start];
@@ -536,7 +572,7 @@ class Recogniser {
       } else {
         let key = null;
         if (k.type === "ident" || k.type === "string" || k.type === "number") {
-          key = k.value;
+          key = keyOf(k);
           this.i++;
         } else if (isP(k, "[")) {
           const cc = this.close(k0);
@@ -727,11 +763,38 @@ class Recogniser {
         else if (v === ">>") depth -= 2;
         else if (v === ">>>") depth -= 3;
         else if (v === "(" || v === "[" || v === "{") j = this.close(j);
+        else if (v === "/" && depth === 1 && isP(t[j + 1], ">")) { /* the slash of a self-closing JSX tag */ }
         else if (!ANGLE_OK.has(v)) return -1;
         if (depth <= 0) return depth === 0 ? j + 1 : -1;
       } else if (tk.type === "regex") return -1;
     }
     return -1;
+  }
+
+  /** Index after the `>` ending the tag that opens at `k`, or, failing that, the start of the next line. */
+  tagEnd(k) {
+    const t = this.t;
+    for (let j = k + 1, steps = 0; j < this.lim && steps < 256; j++, steps++) {
+      if (isP(t[j], ">")) return j + 1;
+      if (isOpen(t[j])) j = this.close(j);
+    }
+    let j = k + 1;
+    while (j < this.lim && t[j].line === t[k].line) j++;
+    return Math.min(j, this.lim);
+  }
+
+  /** Whether the `<` at `k`, where an operator could stand, opens a JSX tag instead: `</x>`, `<>`, or a tag with an attribute or a closing `/`. */
+  jsxAhead(k) {
+    const t = this.t;
+    const n1 = t[k + 1];
+    if (isP(n1, "/") || isP(n1, ">")) return true;
+    if (n1?.type !== "ident") return false;
+    const a = this.angleEnd(k);
+    for (let j = k + 2; j > 0 && j < a - 1; j++) {
+      if (isOpen(t[j])) j = this.close(j);
+      else if (isP(t[j], "=") || isP(t[j], "/")) return true;
+    }
+    return false;
   }
 
   /** Skips one type annotation, stopping before the first token that cannot continue it. */
@@ -800,14 +863,18 @@ class Recogniser {
   assign() {
     const s = this.i;
     if (s >= this.lim) return null;
-    if (this.depth >= MAX_DEPTH) {
-      this.i = isOpen(this.t[s]) ? Math.min(this.close(s) + 1, this.lim) : s + 1;
-      return this.other(s, this.i);
-    }
+    if (this.depth >= MAX_DEPTH) return this.tooDeep(s);
     this.depth++;
     const x = this.assignInner(s);
     this.depth--;
     return x;
+  }
+
+  /** Past the nesting limit: skip one token (or bracket group), record nothing, mark the result partial. */
+  tooDeep(s) {
+    this.out.partial = true;
+    this.i = isOpen(this.t[s]) ? Math.min(this.close(s) + 1, this.lim) : s + 1;
+    return this.other(s, this.i);
   }
 
   assignInner(s) {
@@ -883,6 +950,15 @@ class Recogniser {
   }
 
   binary(minPrec) {
+    if (this.i >= this.lim) return null;
+    if (this.depth >= MAX_DEPTH) return this.tooDeep(this.i);
+    this.depth++;
+    const x = this.binaryInner(minPrec);
+    this.depth--;
+    return x;
+  }
+
+  binaryInner(minPrec) {
     const t = this.t;
     const s = this.i;
     const left = this.unary();
@@ -900,7 +976,7 @@ class Recogniser {
           continue;
         }
       }
-      if (prec <= minPrec) break;
+      if (prec <= minPrec || (tk.value === "<" && this.jsxAhead(this.i))) break;
       const opAt = this.i;
       const op = tk.value;
       this.i++;
@@ -916,9 +992,17 @@ class Recogniser {
   }
 
   unary() {
+    if (this.i >= this.lim) return null;
+    if (this.depth >= MAX_DEPTH) return this.tooDeep(this.i);
+    this.depth++;
+    const x = this.unaryInner();
+    this.depth--;
+    return x;
+  }
+
+  unaryInner() {
     const t = this.t;
     const s = this.i;
-    if (s >= this.lim) return null;
     const tk = t[s];
     if ((tk.type === "punct" && UNARY_PUNCT.has(tk.value)) || (tk.type === "ident" && UNARY_WORDS.has(tk.value))) {
       this.i++;
@@ -926,17 +1010,30 @@ class Recogniser {
       return this.other(s, this.i);
     }
     if (isP(tk, "<")) {
-      // `<T>x`; in JSX, `<a b={…}>`, whose braces hold code.
-      const a = this.angleEnd(s);
-      if (a < 0 || a >= this.lim) return null;
-      for (let k = s + 1; k < a; k++) {
-        if (!isP(t[k], "{")) continue;
-        const c = this.close(k);
-        this.scan(k + 1, Math.min(c, a));
-        k = c;
+      const n1 = t[s + 1];
+      // `</x>` or `</>` closes a JSX element: nothing in it is code.
+      if (isP(n1, "/")) {
+        this.i = this.tagEnd(s);
+        return this.other(s, this.i);
       }
-      this.i = a;
-      return this.unary();
+      // `<T>x`; in JSX, `<a b={…} />`, whose braces hold code. Attributes are never read as statements.
+      const a = this.angleEnd(s);
+      if (a > 0 && a <= this.lim) {
+        for (let k = s + 1; k < a; k++) {
+          if (!isP(t[k], "{")) continue;
+          const c = this.close(k);
+          this.scan(k + 1, Math.min(c, a));
+          k = c;
+        }
+        this.i = a;
+        return this.unary() ?? this.other(s, this.i);
+      }
+      // A tag the angle reader cannot follow: skipped whole, recording nothing.
+      if (n1?.type === "ident") {
+        this.i = this.tagEnd(s);
+        return this.other(s, this.i);
+      }
+      return null;
     }
     return this.postfix(false);
   }
@@ -957,6 +1054,7 @@ class Recogniser {
       tail = [];
     };
     const member = (name) => {
+      if ((path ? path.length : tail.length) >= MAX_CHAIN) collapse();
       if (path) {
         this.record("members", { object: path.slice(), prop: name, line }, s, this.i);
         path.push(name);
@@ -1207,7 +1305,7 @@ class Recogniser {
         const kt = t[this.i];
         let key = null;
         if (kt.type === "ident" || kt.type === "string" || kt.type === "number") {
-          key = kt.value;
+          key = keyOf(kt);
           this.i++;
         } else if (isP(kt, "[")) {
           const cc = this.close(this.i);
@@ -1268,11 +1366,13 @@ export function shapesOf(text, ts = null) {
     calls: [], assigns: [], members: [], destructured: [], compares: [], bindings: [],
     exports: new Map(), exportRefs: [], topDecls: new Map(), templateIdents: new WeakMap(),
   };
-  const tokens = tokenize(typeof text === "string" ? text : "", true);
   try {
+    const { tokens, partial } = scanTokens(typeof text === "string" ? text : "", true);
+    if (partial) out.partial = true;
     new Recogniser(tokens, out).statements(0, tokens.length, true);
   } catch {
     // Malformed or pathological input: keep what was recognised before the failure.
+    out.partial = true;
   }
   for (const ref of out.exportRefs) {
     out.exports.set(ref.exported, out.topDecls.get(ref.local) ?? { kind: "ident", path: [ref.local], line: ref.line });
@@ -1286,5 +1386,6 @@ export function shapesOf(text, ts = null) {
     compares: inOrder(out.compares),
     exports: out.exports,
     bindings: inOrder(out.bindings),
+    ...(out.partial ? { partial: true } : {}),
   };
 }

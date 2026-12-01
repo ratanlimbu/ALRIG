@@ -1,6 +1,9 @@
 // JS/TS tokens for the source-shape recogniser (lib/js-shapes.mjs). No dependencies; Node 22+.
 // Not a full lexer: enough to keep comments, strings, template literals (with `${}` nesting) and
-// regex literals from being mistaken for code. JSX text is not recognised.
+// regex literals from being mistaken for code. JSX is not recognised, but three rules keep JSX
+// from turning into strings or regexes: no regex starts right after `<` or at `/>`, a regex whose
+// flags are not valid flags (or that is followed by `>`, as in `</div>`) is punctuation, and a
+// quote whose string does not close on its line is skipped (JSX text such as `Don't`).
 
 // After one of these words, `/` starts a regex literal; after any other word it divides.
 const REGEX_AFTER_WORD = new Set([
@@ -8,8 +11,11 @@ const REGEX_AFTER_WORD = new Set([
 ]);
 // After one of these, `/` divides; after any other punctuator (or at the start) it starts a regex.
 // A `)` closing the condition of one of COND_WORDS is the exception: `if (x) /re/.test(y)`.
-const DIVIDE_AFTER_PUNCT = new Set([")", "]", "++", "--"]);
+const DIVIDE_AFTER_PUNCT = new Set([")", "]", "++", "--", "<"]);
 const COND_WORDS = new Set(["if", "while", "for", "with"]);
+const REGEX_FLAGS = /^(?!.*(.).*\1)[dgimsuyv]*$/;
+// Template substitutions nested deeper than this are skipped, and the result is marked partial.
+const MAX_TEMPLATE_DEPTH = 100;
 
 // Multi-character punctuators, longest first per leading character.
 const PUNCT = new Map();
@@ -20,7 +26,7 @@ for (const p of [
 for (const list of PUNCT.values()) list.sort((a, b) => b.length - a.length);
 
 const ID_START = /[\p{ID_Start}$_]/u;
-const ID_PART = /[\p{ID_Continue}$‌‍]/u;
+const ID_PART = /[\p{ID_Continue}$\u200c\u200d]/u;
 const SPACE = /\s/;
 const SIMPLE_ESCAPES = { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f", v: "\v" };
 
@@ -41,11 +47,18 @@ const isAsciiIdPart = (c) => isAsciiIdStart(c) || isDigit(c);
  * @param {boolean} [withPos]
  */
 export function tokenize(text, withPos = false) {
-  const src = String(text ?? "").replace(/^﻿/, "").replace(/\r\n?/g, "\n");
+  return scanTokens(text, withPos).tokens;
+}
+
+/** `tokenize`, plus `partial: true` when template nesting was too deep to read whole. */
+export function scanTokens(text, withPos = false) {
+  const src = String(text ?? "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const n = src.length;
   let i = 0;
   let line = 1;
   let nextNl = src.indexOf("\n");
+  let templateDepth = 0;
+  let partial = false;
 
   /** The 1-based line of offset `pos`; offsets must be asked for in increasing order. */
   const lineAt = (pos) => {
@@ -63,7 +76,7 @@ export function tokenize(text, withPos = false) {
   const escape = (j) => {
     const e = src[j + 1];
     if (e === undefined) return ["", j + 1];
-    if (e === "\n" || e === " " || e === " ") return ["", j + 2];
+    if (e === "\n" || e === "\u2028" || e === "\u2029") return ["", j + 2];
     if (SIMPLE_ESCAPES[e] !== undefined) return [SIMPLE_ESCAPES[e], j + 2];
     if (e === "0" && !isDigit(src.charCodeAt(j + 2))) return ["\0", j + 2];
     if (e === "x") {
@@ -72,9 +85,9 @@ export function tokenize(text, withPos = false) {
     }
     if (e === "u") {
       if (src[j + 2] === "{") {
-        const close = src.indexOf("}", j + 3);
-        const h = close > 0 ? src.slice(j + 3, close) : "";
-        if (/^[0-9a-fA-F]{1,6}$/.test(h) && parseInt(h, 16) <= 0x10ffff) return [String.fromCodePoint(parseInt(h, 16)), close + 1];
+        const k = src.slice(j + 3, j + 10).indexOf("}");
+        const h = k > 0 ? src.slice(j + 3, j + 3 + k) : "";
+        if (/^[0-9a-fA-F]{1,6}$/.test(h) && parseInt(h, 16) <= 0x10ffff) return [String.fromCodePoint(parseInt(h, 16)), j + 4 + k];
       } else {
         const h = src.slice(j + 2, j + 6);
         if (/^[0-9a-fA-F]{4}$/.test(h)) return [String.fromCharCode(parseInt(h, 16)), j + 6];
@@ -110,6 +123,7 @@ export function tokenize(text, withPos = false) {
     return make("ident", name + src.slice(seg, i), start);
   };
 
+  /** A string literal at `i`, or null when it does not close on its line (then it is not one). */
   const readString = (quote) => {
     const start = i;
     let out = "";
@@ -128,8 +142,9 @@ export function tokenize(text, withPos = false) {
       }
       j++;
     }
+    if (src.charCodeAt(j) !== quote) return null;
     out += src.slice(seg, j);
-    i = src.charCodeAt(j) === quote ? j + 1 : j;
+    i = j + 1;
     return make("string", out, start);
   };
 
@@ -151,7 +166,10 @@ export function tokenize(text, withPos = false) {
     return make("number", src.slice(start, i), start);
   };
 
-  /** A regex literal at `i`, or null when the line ends before its closing slash. */
+  /**
+   * A regex literal at `i`, or null when it is not one: the line ends before its closing slash,
+   * its flags are not regex flags, or a `>` follows (a JSX closing tag such as `</div>`).
+   */
   const readRegex = () => {
     let j = i + 1;
     let inClass = false;
@@ -169,14 +187,24 @@ export function tokenize(text, withPos = false) {
       j++;
     }
     if (j >= n) return null;
-    const start = i;
-    const source = src.slice(i + 1, j);
-    i = j + 1;
-    const f = i;
-    while (i < n && isIdPartAt(i)) i++;
-    const tok = make("regex", source, start);
-    tok.flags = src.slice(f, i);
+    let f = j + 1;
+    while (f < n && isIdPartAt(f)) f++;
+    const flags = src.slice(j + 1, f);
+    if (!REGEX_FLAGS.test(flags) || src[f] === ">") return null;
+    const tok = make("regex", src.slice(i + 1, j), i);
+    tok.flags = flags;
+    i = f;
     return tok;
+  };
+
+  /** The offset after the `}` closing the substitution that starts at `j`, by brace count alone. */
+  const skipSubstitution = (j) => {
+    let depth = 0;
+    for (; j < n; j++) {
+      if (src[j] === "{") depth++;
+      else if (src[j] === "}" && depth-- === 0) return j + 1;
+    }
+    return n;
   };
 
   const readTemplate = () => {
@@ -203,7 +231,15 @@ export function tokenize(text, withPos = false) {
         quasis.push(cooked + src.slice(seg, i));
         cooked = "";
         i += 2;
-        exprs.push(lex(true));
+        if (templateDepth >= MAX_TEMPLATE_DEPTH) {
+          partial = true;
+          i = skipSubstitution(i);
+          exprs.push([]);
+        } else {
+          templateDepth++;
+          exprs.push(lex(true));
+          templateDepth--;
+        }
         seg = i;
         continue;
       }
@@ -245,7 +281,7 @@ export function tokenize(text, withPos = false) {
           i = e < 0 ? n : e + 2;
           continue;
         }
-        if (regexAllowed(out[out.length - 1], condClose)) {
+        if (d !== 62 && regexAllowed(out[out.length - 1], condClose)) {
           const tok = readRegex();
           if (tok) { out.push(tok); continue; }
         }
@@ -254,7 +290,12 @@ export function tokenize(text, withPos = false) {
         i += v.length;
         continue;
       }
-      if (c === 34 || c === 39) { out.push(readString(c)); continue; }
+      if (c === 34 || c === 39) {
+        const tok = readString(c);
+        if (tok) out.push(tok);
+        else i++;
+        continue;
+      }
       if (c === 96) { out.push(readTemplate()); continue; }
       if (isDigit(c) || (c === 46 && isDigit(src.charCodeAt(i + 1)))) { out.push(readNumber()); continue; }
       if (c < 128 ? isAsciiIdStart(c) || (c === 92 && src[i + 1] === "u") : ID_START.test(String.fromCodePoint(src.codePointAt(i)))) {
@@ -293,5 +334,6 @@ export function tokenize(text, withPos = false) {
     return out;
   }
 
-  return lex(false);
+  const tokens = lex(false);
+  return { tokens, partial };
 }

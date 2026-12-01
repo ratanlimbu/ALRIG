@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { tokenize } from "../../plugins/webrig/scripts/lib/js-tokens.mjs";
-import { shapesOf } from "../../plugins/webrig/scripts/lib/js-shapes.mjs";
+import { identsOf, shapesOf } from "../../plugins/webrig/scripts/lib/js-shapes.mjs";
 
 const str = (value, line = 1) => ({ kind: "string", value, line });
 const id = (path, line = 1) => ({ kind: "ident", path, line });
@@ -10,7 +10,7 @@ const brief = (tokens) => tokens.map((t) => [t.type, t.value]);
 // ---------------------------------------------------------------- tokens
 
 test("tokenize: comments dropped, strings unescaped, BOM stripped, CRLF lines", () => {
-  const toks = tokenize('﻿// c\r\n/* a\r\nb */ x = "a\\tb\\u0041\\x42";\r\ny');
+  const toks = tokenize('\uFEFF// c\r\n/* a\r\nb */ x = "a\\tb\\u0041\\x42";\r\ny');
   assert.deepEqual(brief(toks), [["ident", "x"], ["punct", "="], ["string", "a\tbAB"], ["punct", ";"], ["ident", "y"]]);
   assert.deepEqual(toks.map((t) => t.line), [3, 3, 3, 3, 4]);
 });
@@ -116,7 +116,7 @@ test("RF2: CRLF and a BOM give identical shapes and lines", () => {
     "if (e.message !== 'n') store.set(k, 1);",
   ].join("\n");
   const plain = shapesOf(lf);
-  assert.deepEqual(shapesOf("﻿" + lf.replace(/\n/g, "\r\n")), plain);
+  assert.deepEqual(shapesOf("\uFEFF" + lf.replace(/\n/g, "\r\n")), plain);
   assert.deepEqual(plain.calls.map((c) => [c.callee.join("."), c.line]), [["router.get", 4], ["store.set", 5]]);
   assert.equal(plain.compares[0].line, 5);
   assert.equal(plain.bindings[0].line, 1);
@@ -213,9 +213,11 @@ test("JSX braces are read as code, never as object methods", () => {
   const s = shapesOf([
     "const a = <div>{foo(bar)}</div>;",
     '<button onClick={() => localStorage.setItem("t", tok)}>{user.email}</button>;',
+    "<Field name={n} />;",
   ].join("\n"));
   assert.deepEqual(s.calls.map((c) => [c.callee.join("."), c.line]), [["foo", 1], ["localStorage.setItem", 2]]);
   assert.deepEqual(s.members.map((m) => [m.object.join("."), m.prop]), [["localStorage", "setItem"], ["user", "email"]]);
+  assert.deepEqual(s.assigns.map((a) => a.target), [["a"]]);
 });
 
 test("TypeScript types and declarations do not produce shapes", () => {
@@ -229,5 +231,77 @@ test("TypeScript types and declarations do not produce shapes", () => {
   const s = shapesOf(src);
   assert.deepEqual(s.calls.map((c) => c.callee), [["g"]]);
   assert.deepEqual(s.assigns.map((a) => a.target), [["h"]]);
-  assert.deepEqual(s.assigns[0].value, { kind: "other", idents: ["x", "Promise"], line: 5 });
+  assert.deepEqual(s.assigns[0].value, { kind: "other", idents: ["async", "x", "Promise"], line: 5 });
+});
+
+// ---------------------------------------------------------------- review round 1
+
+test("I1: JSX attributes are never assignments", () => {
+  const a = shapesOf("<Input value={v} onChange={e => setV(e.target.value)} />");
+  assert.deepEqual(a.assigns, []);
+  assert.deepEqual(a.calls.map((c) => c.callee), [["setV"]]);
+  assert.deepEqual(shapesOf("<RouterProvider router={router} />").assigns, []);
+});
+
+test("I1: a JSX closing tag does not swallow the code after it", () => {
+  const s = shapesOf('<span>{a}</span><b onClick={() => localStorage.setItem("t", x)}>');
+  assert.deepEqual(s.calls.map((c) => c.callee), [["localStorage", "setItem"]]);
+  assert.deepEqual(shapesOf("<p>{done}/{total} {fmt(x)}</p>").calls.map((c) => c.callee), [["fmt"]]);
+});
+
+test("I1: JSX text with an apostrophe does not open a string", () => {
+  const s = shapesOf(["<p>Don't do that</p>", '<button type="submit" onClick={() => go()}>'].join("\n"));
+  assert.deepEqual(s.assigns, []);
+  assert.deepEqual(s.calls.map((c) => [c.callee.join("."), c.line]), [["go", 2]]);
+});
+
+test("M1: idents are token-based, through identsOf", () => {
+  const src = "x.delete + of + async(y) as T satisfies U; this.z, #p, object, `${w}`";
+  assert.deepEqual(identsOf(src), ["x", "of", "async", "y", "as", "T", "satisfies", "U", "z", "w"]);
+  const arg = "a.default + (async (b) => b.c)";
+  assert.deepEqual(shapesOf(`f(${arg})`).calls[0].args[0].idents, identsOf(arg));
+});
+
+test("M2: numeric object keys are normalised", () => {
+  assert.deepEqual(shapesOf("f({ 0x10: a, 1e3: b, 1_0: c, 7: d })").calls[0].args[0].props.map((p) => p.key), ["16", "1000", "10", "7"]);
+});
+
+test("M3: deep nesting stops early and says so", () => {
+  for (const src of ["!".repeat(1e5) + "x", "a" + "**a".repeat(1e5), "f(".repeat(2e4) + ")".repeat(2e4)]) {
+    assert.equal(shapesOf(src).partial, true, src.slice(0, 12));
+  }
+  let tpl = "x";
+  for (let k = 0; k < 3000; k++) tpl = "`${" + tpl + "}`";
+  assert.equal(shapesOf(tpl).partial, true);
+  assert.equal(shapesOf('router.get("/a", h)').partial, undefined);
+});
+
+test("M4: a long member chain is capped", () => {
+  const s = shapesOf("a" + ".b".repeat(5000) + "()");
+  assert.ok(s.members.length <= 64, String(s.members.length));
+});
+
+test("M7: comments between call tokens", () => {
+  assert.deepEqual(shapesOf('router /* a */ . /* b */ get // c\n ("/a", h)').calls.map((c) => [c.callee, c.line]), [[["router", "get"], 1]]);
+});
+
+test("M7: an astral escape in a string", () => {
+  assert.deepEqual(shapesOf('f("\\u{1F600}")').calls[0].args[0], str("\u{1F600}"));
+});
+
+test("M7: an arrow with an object body", () => {
+  const s = shapesOf("const f = () => ({ a: g() })");
+  assert.deepEqual(s.calls.map((c) => c.callee), [["g"]]);
+  assert.equal(s.assigns[0].value.kind, "other");
+});
+
+test("M7: export default function has no exports entry", () => {
+  const s = shapesOf("export default function h() { k() }");
+  assert.equal(s.exports.size, 0);
+  assert.deepEqual(s.calls.map((c) => c.callee), [["k"]]);
+});
+
+test("M7: a regex after } and after else", () => {
+  const s = shapesOf("if (a) {}\n/x/.test(s); if (b) c(); else /y/.test(t)");
+  assert.deepEqual(s.calls.filter((c) => c.receiver).map((c) => c.receiver.source), ["x", "y"]);
 });
