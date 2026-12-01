@@ -1,7 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 import { tokenize } from "../../plugins/webrig/scripts/lib/js-tokens.mjs";
-import { identsOf, shapesOf } from "../../plugins/webrig/scripts/lib/js-shapes.mjs";
+import { identsOf, shapesOf as shapesOfAnyPath, shapesOfTypeScript } from "../../plugins/webrig/scripts/lib/js-shapes.mjs";
+import { loadTypeScript } from "../../plugins/webrig/scripts/lib/imports.mjs";
+
+// Every source a test shapes is kept, and the parity test at the end runs each through both paths.
+const sources = new Set();
+const recognise = (src) => shapesOfAnyPath(src, null);
+const shapesOf = (src) => {
+  sources.add(src);
+  return recognise(src);
+};
 
 const str = (value, line = 1) => ({ kind: "string", value, line });
 const id = (path, line = 1) => ({ kind: "ident", path, line });
@@ -138,7 +148,7 @@ function timeShapes(src) {
   let s;
   for (let k = 0; k < 2; k++) {
     const t0 = performance.now();
-    s = shapesOf(src);
+    s = recognise(src);
     ms = Math.min(ms, performance.now() - t0);
   }
   return { ms, s };
@@ -149,7 +159,7 @@ test("RF5: shaping time grows linearly from 256 KB to 2 MB of minified source", 
   const large = timeShapes(minified(2 * 1024 * 1024));
   assert.ok(large.s.calls.length > 1e4);
   assert.ok(large.ms <= 10 * small.ms, `256 KB took ${Math.round(small.ms)} ms, 2 MB took ${Math.round(large.ms)} ms`);
-  assert.ok(large.ms < 10000, `2 MB took ${Math.round(large.ms)} ms`);
+  assert.ok(large.ms < 10 * 1000, `2 MB took ${Math.round(large.ms)} ms`);
 });
 
 // ---------------------------------------------------------------- the rest of the contract
@@ -325,4 +335,65 @@ test("C2: a regex that starts with > is still a regex outside a JSX tag", () => 
 test("M7: a regex after } and after else", () => {
   const s = shapesOf("if (a) {}\n/x/.test(s); if (b) c(); else /y/.test(t)");
   assert.deepEqual(s.calls.filter((c) => c.receiver).map((c) => c.receiver.source), ["x", "y"]);
+});
+
+// ---------------------------------------------------------------- read as TypeScript reads it (Task 3)
+
+test("T3: a JSX element is one `other`, and its text is never code", () => {
+  assert.deepEqual(shapesOf("const a = <div>{foo(bar)}</div>;").assigns[0].value, { kind: "other", idents: ["div", "foo", "bar"], line: 1 });
+  assert.deepEqual(shapesOf("<L><p>call(me) or user.name</p>{f()}</L>;").calls.map((c) => c.callee), [["f"]]);
+  assert.deepEqual(shapesOf("<L><a href={u}>https://x.test/p</a>\n{g()}</L>;").calls.map((c) => c.callee), [["g"]]);
+  assert.deepEqual(shapesOf("x = <Foo.Bar data-id={id}>{c}</Foo.Bar>;").assigns[0].value.idents, ["Foo", "Bar", "data", "id", "c"]);
+});
+
+test("T3: JSX braces and conditions are read as expressions", () => {
+  assert.deepEqual(shapesOf("<A style={{ a: 1 } as React.CSSProperties} />;").members, []);
+  assert.deepEqual(shapesOf("if ({}.hasOwnProperty.call(s, k)) i++;").calls[0].receiver, { kind: "object", props: [], line: 1 });
+});
+
+test("T3: for-of and for-in heads", () => {
+  assert.deepEqual(shapesOf("for (const s of [].concat(short)) {}").calls[0].receiver, { kind: "array", items: [], line: 1 });
+  assert.deepEqual(shapesOf("for (o in a = e.d, a) {}").assigns.map((a) => a.target), [["a"]]);
+});
+
+test("T3: a comparison is not a JSX tag, and a parenthesised list before `:` is not always an arrow", () => {
+  assert.deepEqual(shapesOf("x = e < o.u.N ? e = o.u.N : 0").assigns.map((a) => a.target), [["x"], ["e"]]);
+  assert.deepEqual(shapesOf("x = c ? (u = 1, Q.add(1)) : e => g(e)").calls.map((c) => c.callee), [["Q", "add"], ["g"]]);
+  assert.deepEqual(shapesOf("const h = (d: Record<string, unknown>): P | null => f(d)").assigns[0].value,
+    { kind: "other", idents: ["d", "Record", "P", "f"], line: 1 });
+});
+
+test("T3: yield* keeps its operand", () => {
+  assert.deepEqual(shapesOf("function* g() { const r = yield* gen(); }").assigns[0].value, { kind: "other", idents: ["gen"], line: 1 });
+});
+
+// ---------------------------------------------------------------- the TypeScript path
+
+/**
+ * TypeScript from WEBRIG_TEST_TYPESCRIPT_DIR: a directory holding node_modules/typescript, or the
+ * typescript package directory itself (as invariants.test.mjs takes it). Null when the variable is unset.
+ */
+function typescriptFromEnv() {
+  const dir = process.env.WEBRIG_TEST_TYPESCRIPT_DIR;
+  if (!dir) return null;
+  return loadTypeScript(dir) ?? loadTypeScript(resolve(dir, "..", "..")) ?? "unloadable";
+}
+
+const TS = typescriptFromEnv();
+const NO_TS = "set WEBRIG_TEST_TYPESCRIPT_DIR to a directory holding node_modules/typescript to run it";
+
+test("parity: the TypeScript path gives the recogniser's shapes for every source above", { skip: TS ? false : NO_TS }, () => {
+  assert.notEqual(TS, "unloadable", "WEBRIG_TEST_TYPESCRIPT_DIR does not hold a loadable typescript package");
+  const all = [...sources, minified(256 * 1024)];
+  assert.ok(all.length >= 50, String(all.length));
+  const fellBack = [];
+  for (const src of all) {
+    const typed = shapesOfTypeScript(src, TS);
+    if (typed === null) fellBack.push(src);
+    else assert.deepEqual(typed, recognise(src), src.slice(0, 120));
+    assert.deepEqual(shapesOfAnyPath(src, TS), recognise(src), src.slice(0, 120));
+  }
+  // Only sources TypeScript cannot read as TSX, or that are nested past the limits, fall back.
+  const expected = all.filter((src) => /<b onClick|<button type=|^!!!|^a\*\*a|^f\(f\(|^`/.test(src));
+  assert.deepEqual(fellBack.map((x) => x.slice(0, 40)), expected.map((x) => x.slice(0, 40)));
 });

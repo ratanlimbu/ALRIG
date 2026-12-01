@@ -12,6 +12,8 @@ const NOT_PRIMARY = new Set([
 ]);
 
 const MAX_CHAIN = 64;
+// Tokens a JSX element may span before the reader gives up on it.
+const MAX_JSX_STEPS = 1e5;
 const ASSIGN_OPS = new Set(["=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??="]);
 const BINARY = new Map([
   ["??", 1], ["||", 2], ["&&", 3], ["|", 4], ["^", 5], ["&", 6], ["==", 7], ["!=", 7], ["===", 7], ["!==", 7],
@@ -239,8 +241,15 @@ export class Recogniser {
         if (tk.value === "for" && isId(t[j], "await")) j++;
         this.i = j;
         if (isP(t[j], "(")) {
-          const c = this.close(j);
-          this.statements(j + 1, Math.min(c, this.lim), false);
+          const c = Math.min(this.close(j), this.lim);
+          // `for (x of xs)`, `for (k in o)`: each side of the keyword is read on its own.
+          const o = tk.value === "for" ? this.forInOf(j + 1, c) : -1;
+          if (tk.value !== "for") this.braceCode(j + 1, c);
+          else if (o < 0) this.statements(j + 1, c, false);
+          else {
+            this.statements(j + 1, o, false);
+            this.statements(o + 1, c, false);
+          }
           this.i = c + 1;
         }
         return true;
@@ -273,6 +282,18 @@ export class Recogniser {
       default:
         return false;
     }
+  }
+
+  /** Index of the `of` or `in` of a for-of or for-in head in tokens [a, b), or -1. */
+  forInOf(a, b) {
+    const t = this.t;
+    for (let j = a; j < b; j = isOpen(t[j]) ? this.close(j) + 1 : j + 1) {
+      const prev = t[j - 1];
+      if (isId(t[j], "in") && j > a) return j;
+      if (isId(t[j], "of") && j > a && !isId(prev, "const") && !isId(prev, "let") && !isId(prev, "var")) return j;
+      if (isP(t[j], ";")) return -1;
+    }
+    return -1;
   }
 
   importDecl() {
@@ -687,18 +708,88 @@ export class Recogniser {
     return Math.min(j, this.lim);
   }
 
-  /** Whether the `<` at `k`, where an operator could stand, opens a JSX tag instead: `</x>`, `<>`, or a tag with an attribute or a closing `/`. */
+  /**
+   * Index after the JSX element whose opening tag spans [s, a), or -1 when the tokens after it are
+   * not JSX children: a bare `>` or `}`, a tag the angle reader cannot follow, or no closing tag.
+   * A closing tag closes the innermost open tag of its name, so a closing tag lost in the text
+   * (`<a>http://x</a>` reads `//x</a>` as a comment) does not lose the enclosing element.
+   */
+  jsxEnd(s, a) {
+    const t = this.t;
+    if (isP(t[a - 2], "/")) return a;
+    const open = [this.tagName(s + 1)[0]];
+    for (let j = a, steps = 0; j < this.lim && steps < MAX_JSX_STEPS; steps++) {
+      const tk = t[j];
+      if (tk.type !== "punct") { j++; continue; }
+      const v = tk.value;
+      if (v === "{") {
+        const c = this.m[j];
+        if (c < 0 || c >= this.lim) return -1;
+        j = c + 1;
+      } else if (v === "<" && isP(t[j + 1], "/")) {
+        const [name, k] = this.tagName(j + 2);
+        if (!isP(t[k], ">")) return -1;
+        j = k + 1;
+        const at = open.lastIndexOf(name);
+        if (at >= 0) open.length = at;
+        if (!open.length) return j;
+      } else if (v === "<") {
+        const e = this.angleEnd(j);
+        if (e < 0) return -1;
+        if (!isP(t[e - 2], "/")) open.push(this.tagName(j + 1)[0]);
+        j = e;
+      } else if (v.includes(">") || v === "}") return -1;
+      else j++;
+    }
+    return -1;
+  }
+
+  /** The JSX tag name that starts at token `k` (`a`, `a.b`, `a:b`, `a-b`, or "" for a fragment), and the index after it. */
+  tagName(k) {
+    const t = this.t;
+    if (t[k]?.type !== "ident" || k >= this.lim) return ["", k];
+    let name = t[k++].value;
+    while (k + 1 < this.lim && (isP(t[k], ".") || isP(t[k], ":") || isP(t[k], "-")) && t[k + 1].type === "ident") {
+      name += t[k].value + t[k + 1].value;
+      k += 2;
+    }
+    return [name, k];
+  }
+
+  /** Reads the code in every brace pair of tokens [s, e). */
+  jsxBraces(s, e) {
+    for (let k = s; k < e; k++) {
+      if (!isP(this.t[k], "{")) continue;
+      const c = Math.min(this.close(k), e);
+      this.braceCode(k + 1, c);
+      k = c;
+    }
+  }
+
+  /** One expression in tokens [s, e) (a condition, a JSX brace pair), as TypeScript reads it; anything left is scanned. */
+  braceCode(s, e) {
+    const save = this.lim;
+    this.lim = e;
+    this.i = s;
+    if (s < e) this.expression();
+    if (this.i < e) this.statements(this.i, e, false);
+    this.lim = save;
+    this.i = e;
+  }
+
+  /**
+   * Whether the `<` at `k`, where an operator could stand, opens a JSX tag instead: `</x>`, `<>`,
+   * or a tag name followed by an attribute name, a `{` or `/>`. (`a < b ? c = d : e` is a comparison.)
+   */
   jsxAhead(k) {
     const t = this.t;
     const n1 = t[k + 1];
     if (isP(n1, "/") || isP(n1, ">")) return true;
     if (n1?.type !== "ident") return false;
-    const a = this.angleEnd(k);
-    for (let j = k + 2; j > 0 && j < a - 1; j++) {
-      if (isOpen(t[j])) j = this.close(j);
-      else if (isP(t[j], "=") || isP(t[j], "/")) return true;
-    }
-    return false;
+    const [, j] = this.tagName(k + 1);
+    const nx = t[j];
+    if (j >= this.lim || !(nx.type === "ident" || isP(nx, "{") || (isP(nx, "/") && isP(t[j + 1], ">")))) return false;
+    return this.angleEnd(k) > 0;
   }
 
   /** Skips one type annotation, stopping before the first token that cannot continue it. */
@@ -787,6 +878,7 @@ export class Recogniser {
     if (this.arrow()) return this.other(s, this.i);
     if (isId(tk, "yield")) {
       this.i++;
+      if (isP(t[this.i], "*") && this.i < this.lim) this.i++;
       const nx = t[this.i];
       if (nx && this.i < this.lim && nx.line === tk.line && !isP(nx, ")") && !isP(nx, "]") && !isP(nx, "}") && !isP(nx, ",") && !isP(nx, ";")) this.assign();
       return this.other(s, this.i);
@@ -823,7 +915,7 @@ export class Recogniser {
       const c = this.close(j);
       if (c + 1 >= this.lim) return false;
       if (isP(t[c + 1], "=>")) bodyAt = c + 2;
-      else if (isP(t[c + 1], ":")) {
+      else if (isP(t[c + 1], ":") && this.paramsLike(j, c)) {
         const save = this.i;
         this.i = c + 2;
         this.skipType();
@@ -837,6 +929,35 @@ export class Recogniser {
     this.i = bodyAt;
     if (isP(t[bodyAt], "{") && bodyAt < this.lim) this.body(bodyAt);
     else this.assign();
+    return true;
+  }
+
+  /**
+   * Whether tokens (open, close) read as a parameter list: each item a name or pattern (after `...`
+   * or modifiers) followed by `,`, `?`, `:`, `=` or the end. `c ? (a, f(b)) : d => e` is no arrow.
+   */
+  paramsLike(open, close) {
+    const t = this.t;
+    let j = open + 1;
+    while (j < close) {
+      while (j < close && (isP(t[j], "...") || (t[j].type === "ident" && PARAM_MODIFIERS.has(t[j].value) && j + 1 < close && t[j + 1].type === "ident"))) j++;
+      if (isP(t[j], "@")) return true;
+      if (isP(t[j], "{") || isP(t[j], "[")) j = this.close(j) + 1;
+      else if (t[j]?.type === "ident") j++;
+      else return false;
+      if (isP(t[j], "?")) j++;
+      if (isP(t[j], ":") && j < close) {
+        const save = [this.i, this.lim];
+        this.i = j + 1;
+        this.lim = close;
+        this.skipType();
+        j = this.i;
+        [this.i, this.lim] = save;
+      }
+      if (isP(t[j], "=")) while (j < close && !isP(t[j], ",")) j = isOpen(t[j]) ? this.close(j) + 1 : j + 1;
+      if (j < close && !isP(t[j], ",")) return false;
+      j++;
+    }
     return true;
   }
 
@@ -920,15 +1041,18 @@ export class Recogniser {
         this.i = this.tagEnd(s);
         return this.other(s, this.i);
       }
-      // `<T>x`; in JSX, `<a b={…} />`, whose braces hold code. Attributes are never read as statements.
       const a = this.angleEnd(s);
       if (a > 0 && a <= this.lim) {
-        for (let k = s + 1; k < a; k++) {
-          if (!isP(t[k], "{")) continue;
-          const c = this.close(k);
-          this.scan(k + 1, Math.min(c, a));
-          k = c;
+        // A JSX element, read whole: `<a href={u}>…</a>`, `<A />`, `<>…</>`. Only its braces hold code.
+        const end = this.jsxEnd(s, a);
+        if (end > 0) {
+          this.jsxBraces(s, end);
+          this.i = end;
+          return this.other(s, end);
         }
+        // `<T>x`, or a tag whose element does not close: the braces of the tag hold code, then the operand.
+        // Attributes are never read as statements.
+        this.jsxBraces(s + 1, a);
         this.i = a;
         return this.unary() ?? this.other(s, this.i);
       }
