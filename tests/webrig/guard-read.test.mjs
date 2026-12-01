@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { symlinkSync } from "node:fs";
 import { tempDir, writeTree, initRepo, commitAll, runNode, PLUGIN } from "./helpers.mjs";
 import { decideRead } from "../../plugins/webrig/scripts/guard-read.mjs";
 
@@ -247,4 +248,21 @@ test("the allowlist exempts only one simple command with plain arguments", (t) =
   assert.equal(guard(root, "Bash", { command: "ls -la" }).code, 0);
   assert.equal(guard(root, "Bash", { command: "git check-ignore " + ENV }).code, 0);
   assert.equal(guard(root, "Bash", { command: "cat src/a.ts & cat src/a.ts" }).code, 0);
+});
+
+/** Makes a file symlink, or returns why this machine does not allow it (Windows without the privilege). */
+function trySymlink(target, path) {
+  try { symlinkSync(target, path, "file"); return null; } catch (e) { return `symlinks cannot be created here (${e.code})`; }
+}
+
+test("Read and Grep of a symlink are blocked when either its name or its target is a secret file", (t) => {
+  const { root } = repo(t, { "notes.txt": "n\n" }, { [ENV]: "A=" + "1\n" });
+  const why = trySymlink(join(root, ENV), join(root, "settings.txt")) ?? trySymlink(join(root, "notes.txt"), join(root, ENV + ".local"));
+  if (why) return t.skip(why);
+  for (const name of ["settings.txt", ENV + ".local"]) {
+    assert.equal(guard(root, "Read", { file_path: join(root, name) }).code, 2, `Read ${name}`);
+    assert.equal(guard(root, "Grep", { pattern: "A", path: name }).code, 2, `Grep path ${name}`);
+    assert.equal(guard(root, "Grep", { pattern: "A", path: join(root, name), output_mode: "count" }).code, 2, `Grep count ${name}`);
+  }
+  assert.equal(guard(root, "Grep", { pattern: "n", path: "notes.txt" }).code, 0);
 });

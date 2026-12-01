@@ -152,9 +152,14 @@ function grepCandidates(root) {
 }
 
 function grepDecision(cwd, ti) {
-  const root = real(resolve(cwd, nonEmpty(ti.path) ? ti.path : "."));
+  const given = resolve(cwd, nonEmpty(ti.path) ? ti.path : ".");
+  const root = real(given);
   const opts = secretOptions(root);
   const natural = opts.extraGlobs ? naturalMapper(root) : (p) => p;
+  // A path that is a symlink: the name as given counts as well as the real target.
+  if (given !== root && (isSecretPath(given) || isProfiledSecret(given, opts, naturalMapper(given)))) {
+    return { block: true, message: searchText(toPosix(nonEmpty(ti.path) ? ti.path : given)) };
+  }
   const glob = nonEmpty(ti.glob) ? ti.glob : null;
   // ripgrep reads `!pattern` as "everything except pattern".
   const negated = glob !== null && glob.startsWith("!");
