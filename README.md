@@ -240,7 +240,10 @@ static result, not a full review.
 - It never reads values from secret files: `.env*` except `.env.example`, `*.PublishSettings`,
   `*.pfx`, `*.p12`, `*.pem`, `*.key`, `local.settings.json`, `appsettings.*.json` and `.npmrc`,
   plus the profile's `secrets.files`. A read guard covers `Read` and `Grep` in every output mode.
-  A write guard blocks edits that add secrets, forbidden patterns or the direct form of an invariant.
+  The read guard does this in every workspace, profiled or not. In a profiled workspace a write
+  guard blocks edits that add secrets, write a secret file, add a forbidden pattern or add the
+  direct form of an invariant; outside one it applies no rule. A profile problem never blocks an
+  edit: an unusable rule is skipped and the guard says so once, and the secret rules still apply.
 - What it cannot determine is `null`, and the check that needs it says `UNVERIFIED`, never `PASS`.
 - On a diff, only findings the diff introduces fail. Existing ones appear in `audit`.
 - Uninstalling is deleting `.claude/webrig.json` and, if you added it, the CI step.

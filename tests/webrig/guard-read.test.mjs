@@ -162,7 +162,13 @@ test("fail-safe: unreadable stdin allows a non-secret call and does not crash", 
 test("a profile with a JSON syntax error keeps secret-file blocking", (t) => {
   const { root } = repo(t, { ".claude/webrig.json": "{ \"schemaVersion\": 1, " }, { [ENV]: "A=" + "1\n" });
   assert.equal(guard(root, "Read", { file_path: join(root, ENV) }).code, 2);
-  assert.equal(guard(root, "Read", { file_path: join(root, "src", "a.ts") }).code, 0);
+  const first = guard(root, "Read", { file_path: join(root, "src", "a.ts") });
+  assert.equal(first.code, 0);
+  assert.match(JSON.parse(first.stdout).systemMessage,
+    /^The WEBRIG profile .*webrig\.json cannot be read \(not valid JSON.*\), so only the shipped secret-file names are blocked; fix it or run \/webrig:scan\.$/);
+  const again = guard(root, "Read", { file_path: join(root, "src", "a.ts") });
+  assert.equal(again.code, 0);
+  assert.equal(again.stdout, "");
 });
 
 test("decideRead never throws on malformed input", () => {

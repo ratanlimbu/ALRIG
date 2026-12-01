@@ -129,10 +129,33 @@ function fnv1a(text, seed) {
   return h.toString(16).padStart(8, "0");
 }
 
-function cacheFile(repoRoot, cacheDir) {
+function cacheFile(repoRoot, cacheDir, kind = "lookup") {
   const dir = cacheDir ?? process.env.CLAUDE_PLUGIN_DATA ?? join(tmpdir(), "webrig");
   const k = key(repoRoot);
-  return { file: join(dir, `lookup-${fnv1a(k, 0x811c9dc5)}${fnv1a(k, 0x2166136)}.json`), key: k };
+  return { file: join(dir, `${kind}-${fnv1a(k, 0x811c9dc5)}${fnv1a(k, 0x2166136)}.json`), key: k };
+}
+
+/**
+ * True the first time it is asked about this profile at its current modification time, so a
+ * guard says a profile problem once rather than on every call; records the answer in the lookup
+ * cache directory. When that directory cannot be used it answers true every time. Never throws.
+ */
+export function noticeOnce(profilePath, opts = {}) {
+  try {
+    const entry = cacheFile(profilePath, opts.cacheDir, "notice");
+    const mtimeMs = mtimeOf(profilePath);
+    try {
+      const c = JSON.parse(readFileSync(entry.file, "utf8"));
+      if (c.key === entry.key && c.mtimeMs === mtimeMs) return false;
+    } catch { /* not recorded yet */ }
+    try {
+      mkdirSync(dirname(entry.file), { recursive: true });
+      writeFileSync(entry.file, JSON.stringify({ key: entry.key, mtimeMs }));
+    } catch { /* cannot record: say it every time */ }
+    return true;
+  } catch {
+    return true;
+  }
 }
 
 function readCache({ file, key: k }, now) {

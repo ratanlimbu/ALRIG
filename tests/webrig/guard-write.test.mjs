@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { execFileSync } from "node:child_process";
 import { tempDir, initRepo, runNode, PLUGIN } from "./helpers.mjs";
 import { decideWrite } from "../../plugins/webrig/scripts/guard-write.mjs";
 
@@ -17,11 +18,23 @@ function guard(cwd, tool_name, tool_input, env = {}) {
   return runNode(GUARD, ["write"], { cwd, input, env: { CLAUDE_PLUGIN_DATA: join(cwd, "..", "cache"), ...env } });
 }
 
-function repo(t, files = {}) {
+/** A repo with no profile anywhere: the write guard applies no rule there (section 23.7). */
+function unprofiled(t, files = {}) {
   const ws = tempDir("wr-gw-", t);
   const root = join(ws, "app");
   initRepo(root, { "src/a.ts": "export const a = 1;\n", ...files });
   return { ws, root };
+}
+
+/** A profiled repo with a minimal profile; `files` may replace the profile. */
+function repo(t, files = {}) {
+  return unprofiled(t, { ".claude/webrig.json": JSON.stringify({ schemaVersion: 1, repos: [{ id: "app", path: "." }] }), ...files });
+}
+
+/** The systemMessage the guard printed on stdout, or null when it printed nothing. */
+function notice(r) {
+  if (!r.stdout.trim()) return null;
+  return JSON.parse(r.stdout).systemMessage;
 }
 
 function profiled(t, profile, files = {}) {
@@ -155,35 +168,48 @@ test("an existing forbidden match does not block an unrelated edit; a repoId:pat
   assert.equal(guard(root, ...edit(root, "apps/web/x.ts", "const v = 1;", "const v = \"" + BC_HOST + "\";")).code, 2);
 });
 
-test("an invalid forbidden regex blocks with the profile message; the profile itself stays writable", (t) => {
-  const profile = { ...FORBIDDEN_PROFILE, forbidden: [{ id: "bad", rule: "r", pattern: "([", in: ["spa"] }] };
+test("an invalid forbidden regex is skipped with a one-time notice; the other rules still apply", (t) => {
+  const profile = { ...FORBIDDEN_PROFILE, forbidden: [{ id: "bad", rule: "r", pattern: "([", in: ["spa"] },
+    FORBIDDEN_PROFILE.forbidden[0]] };
   const { root } = profiled(t, profile, { "apps/web/x.ts": "x\n" });
   const r = guard(root, ...write(root, "apps/web/x.ts", "y\n"));
-  assert.equal(r.code, 2, r.stderr);
-  assert.match(r.stderr, /cannot be applied \(forbidden\[0\]\.pattern is not a valid regular expression\); fix it or run \/webrig:scan\./);
-  assert.equal(guard(root, ...write(root, ".claude/webrig.json", "{ \"schemaVersion\": 1 }")).code, 0);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(notice(r), /^The WEBRIG profile .*webrig\.json has a rule the write guard cannot apply \(forbidden\[0\]\.pattern is not a valid regular expression\), so that rule is skipped; fix it or run \/webrig:scan\.$/);
+  const again = guard(root, ...write(root, "apps/web/x.ts", "z\n"));
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(notice(again), null);
+  assert.equal(guard(root, ...write(root, "apps/web/x.ts", "const u = \"" + BC_HOST + "\";\n")).code, 2);
 });
 
-test("an import-ban whose module is not a string blocks with the profile message", (t) => {
+test("an import-ban whose module is not a string is skipped, not a block", (t) => {
   const inv = { id: "x", source: "D1", kind: "import-ban", module: 5, allowedIn: [] };
   const { root } = profiled(t, { repos: [{ id: "api", path: "." }], invariants: [inv] });
   const r = guard(root, ...write(root, "src/a.ts", "export const a = 2;\n"));
-  assert.equal(r.code, 2, r.stderr);
-  assert.match(r.stderr, /cannot be applied \(invariants\[0\]\.module must be a non-empty string\)/);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(notice(r), /invariants\[0\]\.module must be a non-empty string/);
 });
 
-test("a profile whose top level is not an object blocks with the full reason", (t) => {
+test("a call-budget with no command does not block a write", (t) => {
+  const inv = { id: "budget", source: "D9", kind: "call-budget", plane: "host", perRequest: 0 };
+  const { root } = profiled(t, { repos: [{ id: "api", path: "." }], invariants: [inv] });
+  const r = guard(root, ...write(root, "src/a.ts", "export const a = 2;\n"));
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(notice(r), null);
+});
+
+test("a profile whose top level is not an object blocks nothing but secrets, with a notice", (t) => {
   const { root } = repo(t, { ".claude/webrig.json": "[1]" });
   const r = guard(root, ...write(root, "src/z.ts", "x"));
-  assert.equal(r.code, 2, r.stderr);
-  assert.match(r.stderr, /cannot be applied \(it is not a JSON object\); fix it or run \/webrig:scan\./);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(notice(r), /^The WEBRIG profile .*webrig\.json cannot be applied \(it is not a JSON object\), so only the secret rules apply to edits; fix it or run \/webrig:scan\.$/);
+  assert.equal(guard(root, ...write(root, "src/z.ts", PRIVATE_KEY)).code, 2);
 });
 
-test("a profile with a JSON syntax error blocks with its line and column", (t) => {
+test("a profile with a JSON syntax error names its line and column in the notice", (t) => {
   const { root } = repo(t, { ".claude/webrig.json": "{\n  \"repos\": [],\n}" });
   const r = guard(root, ...write(root, "src/z.ts", "x"));
-  assert.equal(r.code, 2, r.stderr);
-  assert.match(r.stderr, /cannot be applied \(not valid JSON at line 3, column 1\); fix it or run \/webrig:scan\./);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(notice(r), /cannot be applied \(not valid JSON at line 3, column 1\)/);
 });
 
 // ---------------------------------------------------------------- invariants
@@ -271,36 +297,56 @@ test("pattern-ban honours in and exceptIn and judges only what the edit adds", (
   assert.equal(guard(root, ...edit(root, "src/old.ts", "const v = 1;", "const v = 2;")).code, 0);
 });
 
-test("a target outside every profiled repo gets only the secret rules", (t) => {
+test("outside a profiled workspace the write guard applies no rule", (t) => {
+  const { root } = unprofiled(t);
+  for (const [rel, content] of [["src/k.ts", PRIVATE_KEY], [ENV, "A=1\n"], ["src/c.ts", "const c = \"" + CONN + "\";\n"]]) {
+    const r = guard(root, ...write(root, rel, content));
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout, "");
+  }
+});
+
+test("a target outside every profiled repo, beside a profiled one, gets no rule", (t) => {
   const { ws } = profiled(t, FORBIDDEN_PROFILE);
   const other = join(ws, "other");
   initRepo(other, { "apps/web/x.ts": "x\n" });
   assert.equal(guard(other, ...write(other, "apps/web/x.ts", BC_HOST)).code, 0);
-  assert.equal(guard(other, ...write(other, "apps/web/y.ts", PRIVATE_KEY)).code, 2);
+  assert.equal(guard(other, ...write(other, "apps/web/y.ts", PRIVATE_KEY)).code, 0);
 });
 
-test("an unparseable profile blocks every write except to the profile itself", (t) => {
+test("an unparseable profile still blocks secrets and allows a normal write", (t) => {
   const { root } = repo(t, { ".claude/webrig.json": "{ \"schemaVersion\": 1, " });
   assert.equal(guard(root, ...write(root, "src/z.ts", PRIVATE_KEY)).code, 2);
+  assert.equal(guard(root, ...write(root, ENV, "A=1\n")).code, 2);
   const r = guard(root, ...write(root, "src/z.ts", "x"));
-  assert.equal(r.code, 2, r.stderr);
-  assert.match(r.stderr, /The WEBRIG profile .*webrig\.json cannot be applied \(.+\); fix it or run \/webrig:scan\./);
+  assert.equal(r.code, 0, r.stderr);
   assert.equal(guard(root, ...write(root, ".claude/webrig.json", "{ \"schemaVersion\": 1 }")).code, 0);
 });
 
-test("a profile whose repos cannot be applied blocks the write", (t) => {
+test("a profile whose repos cannot be applied skips the profile rules, not the secret rules", (t) => {
   for (const repos of [{ api: { path: "." } }, [{ id: "api", path: 5 }]]) {
     const { root } = profiled(t, { repos, invariants: [REDIS_BAN] });
     const r = guard(root, ...write(root, "src/a.ts", "import { createClient } from \"redis\";\n"));
-    assert.equal(r.code, 2, r.stderr);
-    assert.match(r.stderr, /cannot be applied/);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(notice(r), /cannot be applied/);
+    assert.equal(guard(root, ...write(root, "src/b.ts", PRIVATE_KEY)).code, 2);
   }
+});
+
+test("secrets.files applies in a git worktree of a profiled repo", (t) => {
+  const { ws, root } = profiled(t, { repos: [{ id: "app", path: "." }], workspaceRoot: "..",
+    secrets: { files: ["app/config/*.secret.json"] } });
+  const tree = join(ws, "app-wt");
+  execFileSync("git", ["worktree", "add", "-q", "--detach", tree, "main"], { cwd: root, stdio: "ignore" });
+  t.after(() => { try { execFileSync("git", ["worktree", "remove", "--force", tree], { cwd: root, stdio: "ignore" }); } catch { /* temp */ } });
+  assert.equal(guard(tree, ...write(tree, "config/x.secret.json", "{}")).code, 2);
+  assert.equal(guard(tree, ...write(tree, "config/x.json", "{}")).code, 0);
 });
 
 // ---------------------------------------------------------------- fail-safe (budget: tests/webrig/budget/)
 
 test("fail-safe: WEBRIG_TEST_THROW blocks a.ts through onFailure (exit 1) and .env with exit 2", (t) => {
-  const { root } = repo(t);
+  const { root } = unprofiled(t);
   const env = { WEBRIG_TEST_THROW: "1" };
   assert.equal(guard(root, ...write(root, "a.ts", "x"), env).code, 1);
   const r = guard(root, ...write(root, ENV, "A=1"), env);

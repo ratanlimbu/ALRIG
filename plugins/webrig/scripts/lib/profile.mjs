@@ -62,6 +62,15 @@ export function parseProfileText(text) {
   return { profile, error: null };
 }
 
+/** Short reason from a loadProfile error, without the profile path, such as "not valid JSON at line 3, column 1". */
+export function profileErrorReason(error) {
+  const e = String(error ?? "");
+  if (/^No profile was found|cannot be read/.test(e)) return "it cannot be read";
+  if (/^The profile is not a JSON object/.test(e)) return "it is not a JSON object";
+  const m = /^The profile is (not valid JSON(?: at line \d+, column \d+)?)/.exec(e);
+  return m ? m[1] : "it is not valid JSON";
+}
+
 export function loadProfile(profilePath) {
   let text;
   try {

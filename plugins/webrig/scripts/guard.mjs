@@ -1,5 +1,6 @@
 // WEBRIG hook entry: node guard.mjs <read|write>, hook JSON on stdin.
 // guard.mjs: no static imports (§23.9). Exit 2 blocks with the message on stderr; 0 allows.
+// An allowed call may carry a notice for the user, printed as the hook's JSON systemMessage.
 // On any internal error the inline check below decides: read mode exits 2 on a match, else 0;
 // write mode exits 2 on a match, else 1 (blocked through onFailure).
 const t0 = performance.now();
@@ -26,8 +27,10 @@ const blockedText = (name) => mode === "write"
   ? `This edit writes to the secret file ${name}. Keep the value out of the repository and list the variable name in .env.example.`
   : `Reading ${name} is blocked because it is a secret file. Use .env.example for variable names.`;
 
-function finish(code, message) {
+function finish(code, message, notice) {
   if (message) process.stderr.write(message + "\n");
+  // Shown to the user without blocking: the hook's JSON output, read on exit 0 only.
+  if (code === 0 && notice) process.stdout.write(JSON.stringify({ systemMessage: notice }) + "\n");
   if (process.env.WEBRIG_GUARD_TIMING === "1") {
     process.stderr.write(`guard-ms=${(performance.now() - t0).toFixed(2)}\n`);
   }
@@ -53,12 +56,12 @@ try {
     const { decideRead } = await import("./guard-read.mjs");
     const d = decideRead(input);
     if (d && d.block) finish(2, d.message);
-    else finish(0);
+    else finish(0, null, d && d.notice);
   } else if (mode === "write") {
     const { decideWrite } = await import("./guard-write.mjs");
     const d = decideWrite(input);
     if (d && d.block) finish(2, d.message);
-    else finish(0);
+    else finish(0, null, d && d.notice);
   } else {
     throw new Error(`unknown mode ${mode}`);
   }

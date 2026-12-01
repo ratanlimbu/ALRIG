@@ -1,8 +1,8 @@
 // Read guard rules (design section 16): Read, Grep, Bash and PowerShell. Node 22+, no dependencies.
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
-import { findProfile, findRepoRoot, naturalMapper } from "./lib/lookup.mjs";
-import { loadProfile, workspaceRootOf } from "./lib/profile.mjs";
+import { findProfile, findRepoRoot, naturalMapper, noticeOnce } from "./lib/lookup.mjs";
+import { loadProfile, profileErrorReason, workspaceRootOf } from "./lib/profile.mjs";
 import { INLINE_SECRET_REGEXES, isSecretPath, secretOptions as profileSecretOptions } from "./lib/secrets.mjs";
 import { matchGlob, toPosix } from "./lib/glob.mjs";
 // files.mjs loads child_process on first use only, so Read and shell calls never pay for it.
@@ -17,6 +17,8 @@ const ALLOW = [["git", "check-ignore"], ["git", "rm", "--cached"], ["ls"], ["tes
 
 const blockedText = (name) =>
   `Reading ${name} is blocked because it is a secret file. Use .env.example for variable names.`;
+const profileNotice = (path, reason) =>
+  `The WEBRIG profile ${path} cannot be read (${reason}), so only the shipped secret-file names are blocked; fix it or run /webrig:scan.`;
 const searchText = (rel) =>
   `This search would include the secret file ${rel}. Narrow path or glob to exclude it.`;
 const walkText = () =>
@@ -34,6 +36,9 @@ function statOf(p) {
   try { return statSync(p); } catch { return null; }
 }
 
+/** A one-time notice about the governing profile, set by secretOptions for decideRead to return. */
+let pendingNotice = null;
+
 /** Secret options from the profile governing the first target that finds one. Never throws. */
 function secretOptions(...targets) {
   try {
@@ -43,8 +48,11 @@ function secretOptions(...targets) {
       if (profilePath) break;
     }
     if (!profilePath) return {};
-    const { profile } = loadProfile(profilePath);
-    if (!profile) return {};
+    const { profile, error } = loadProfile(profilePath);
+    if (!profile) {
+      if (noticeOnce(profilePath)) pendingNotice = profileNotice(profilePath, profileErrorReason(error));
+      return {};
+    }
     return profileSecretOptions(profile, workspaceRootOf(profilePath, profile)) ?? {};
   } catch {
     return {};
@@ -306,20 +314,24 @@ function inlineDecision(input) {
 
 /**
  * @param {{ cwd: string, tool_name: string, tool_input: object }} input
- * @returns {{ block: boolean, message?: string }}
+ * @returns {{ block: boolean, message?: string, notice?: string }} `notice`, on an allowed call,
+ *   says once per profile version that the profile cannot be read
  */
 export function decideRead(input) {
+  pendingNotice = null;
   try {
     if (!input || typeof input !== "object" || !nonEmpty(input.cwd)) return inlineDecision(input);
     const ti = input.tool_input && typeof input.tool_input === "object" ? input.tool_input : {};
     const cwd = resolve(input.cwd);
+    let d;
     switch (input.tool_name) {
-      case "Read": return readDecision(cwd, ti);
-      case "Grep": return grepDecision(cwd, ti);
+      case "Read": d = readDecision(cwd, ti); break;
+      case "Grep": d = grepDecision(cwd, ti); break;
       case "Bash":
-      case "PowerShell": return shellDecision(cwd, ti);
-      default: return { block: false };
+      case "PowerShell": d = shellDecision(cwd, ti); break;
+      default: d = { block: false };
     }
+    return !d.block && pendingNotice ? { ...d, notice: pendingNotice } : d;
   } catch {
     return inlineDecision(input);
   }

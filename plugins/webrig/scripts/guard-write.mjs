@@ -2,8 +2,8 @@
 // It judges only what the edit introduces: a violation already in the file never blocks an unrelated edit.
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, join, resolve, isAbsolute } from "node:path";
-import { findProfile, naturalMapper } from "./lib/lookup.mjs";
-import { loadProfile, openWorkspace, parseRef, validateRules, refCovers, pathKey, workspaceRootOf } from "./lib/profile.mjs";
+import { findProfile, naturalMapper, noticeOnce } from "./lib/lookup.mjs";
+import { loadProfile, openWorkspace, parseRef, validateRules, refCovers, pathKey, profileErrorReason, workspaceRootOf } from "./lib/profile.mjs";
 import { SECRET_PATTERNS, isSecretPath, realPathOf, INLINE_SECRET_REGEXES, secretOptions } from "./lib/secrets.mjs";
 import { toPosix } from "./lib/glob.mjs";
 import { SOURCE_EXTENSIONS, isSourceFile } from "./lib/files.mjs";
@@ -30,7 +30,9 @@ const importBanText = (inv) => {
     : `This edit adds an import of ${inv.module}, which invariant ${withSource(inv)} does not allow anywhere. Remove the import or change the invariant.`;
 };
 const profileText = (path, reason) =>
-  `The WEBRIG profile ${path} cannot be applied (${reason}); fix it or run /webrig:scan.`;
+  `The WEBRIG profile ${path} cannot be applied (${reason}), so only the secret rules apply to edits; fix it or run /webrig:scan.`;
+const ruleText = (path, problem) =>
+  `The WEBRIG profile ${path} has a rule the write guard cannot apply (${problem}), so that rule is skipped; fix it or run /webrig:scan.`;
 const callBanText = (inv) =>
   `This edit adds an import of ${inv.client}, which invariant ${withSource(inv)} bans in ${asList(inv.bannedIn).join(", ")}. Make the call outside those paths or change the invariant.`;
 
@@ -193,14 +195,20 @@ function pathMatcher(target, modulePath, resolverOf, repoRoot) {
 
 // ---------------------------------------------------------------- profile rules
 
-function profileDecision(ws, target, before, after) {
+/**
+ * The first forbidden or direct invariant the edit breaks, as a block decision, or null. Entries
+ * in `skip` ("forbidden[0]", "invariants[2]") cannot be applied and are passed over.
+ */
+function profileDecision(ws, target, before, after, skip) {
   const owner = repoOf(ws, target);
   if (!owner) return null;
   const { repo, rel } = owner;
   const where = `${repo.id}:${rel}`;
 
-  for (const f of Array.isArray(ws.profile.forbidden) ? ws.profile.forbidden : []) {
-    if (!f || typeof f !== "object") continue;
+  const forbidden = Array.isArray(ws.profile.forbidden) ? ws.profile.forbidden : [];
+  for (let i = 0; i < forbidden.length; i++) {
+    const f = forbidden[i];
+    if (!f || typeof f !== "object" || skip.has(`forbidden[${i}]`)) continue;
     const re = compile(f.pattern);
     if (re && inScope(f.in, repo, rel, { tiers: true }) && grows(re, before, after)) {
       return { block: true, message: forbiddenText(f, where) };
@@ -213,8 +221,10 @@ function profileDecision(ws, target, before, after) {
   const importsOf = () => imports ?? (imports = { before: parseImportsText(before), after: parseImportsText(after) });
   const source = isSourceFile(rel);
 
-  for (const inv of Array.isArray(ws.profile.invariants) ? ws.profile.invariants : []) {
-    if (!inv || typeof inv !== "object") continue;
+  const invariants = Array.isArray(ws.profile.invariants) ? ws.profile.invariants : [];
+  for (let i = 0; i < invariants.length; i++) {
+    const inv = invariants[i];
+    if (!inv || typeof inv !== "object" || skip.has(`invariants[${i}]`)) continue;
     if (inv.kind === "pattern-ban") {
       const re = compile(inv.pattern);
       if (re && inScope(inv.in, repo, rel, { tiers: true }) && !inScope(inv.exceptIn, repo, rel, { tiers: true }) &&
@@ -242,8 +252,8 @@ function profileDecision(ws, target, before, after) {
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
-/** Why the parsed profile cannot be applied by this guard, or null when its shape is usable. */
-function profileProblem(profile) {
+/** Why the profile's repos or workspace root cannot be applied by this guard, or null when they can. */
+function shapeProblem(profile) {
   if (profile.workspaceRoot !== undefined && profile.workspaceRoot !== null && typeof profile.workspaceRoot !== "string") {
     return "workspaceRoot must be a path";
   }
@@ -257,23 +267,38 @@ function profileProblem(profile) {
       if (r.tierPaths !== undefined && !isObj(r.tierPaths)) return `repos[${i}].tierPaths must be an object`;
     }
   }
-  // Advisory problems (a missing source) never stop a rule, so they never block (section 9.1).
-  const { blocking } = validateRules(profile);
-  if (blocking.length) return blocking[0];
-  if (!isObj(profile.secrets)) return "secrets must be an object";
-  if (profile.secrets.files !== undefined && profile.secrets.files !== null && !Array.isArray(profile.secrets.files)) {
-    return "secrets.files must be a list";
-  }
   return null;
 }
 
-/** Short reason from a loadProfile error, without the profile path. */
-function loadReason(error) {
-  const e = String(error ?? "");
-  if (/^No profile was found|cannot be read/.test(e)) return "it cannot be read";
-  if (/^The profile is not a JSON object/.test(e)) return "it is not a JSON object";
-  const m = /^The profile is (not valid JSON(?: at line \d+, column \d+)?)/.exec(e);
-  return m ? m[1] : "it is not valid JSON";
+// The keys this guard needs, per kind of entry it enforces. Other kinds are not its concern.
+const ENFORCED_KEYS = {
+  forbidden: ["pattern", "in"],
+  "pattern-ban": ["pattern", "in"],
+  "import-ban": ["module", "allowedIn"],
+  "call-ban": ["client", "bannedIn"],
+};
+
+/**
+ * Entries the guard enforces but cannot apply, as Map "forbidden[0]" -> first problem (design
+ * section 9.1: a profile problem never blocks; the rule is skipped and the scanner reports it).
+ */
+function unusableRules(profile) {
+  const out = new Map();
+  let blocking = [];
+  try { ({ blocking } = validateRules(profile)); } catch { return out; }
+  for (const problem of blocking) {
+    const m = /^((invariants|forbidden)\[(\d+)\])\.(\w+)/.exec(problem);
+    if (!m || out.has(m[1])) continue;
+    const list = m[2] === "forbidden" ? profile.forbidden : profile.invariants;
+    const kind = m[2] === "forbidden" ? "forbidden" : list?.[Number(m[3])]?.kind;
+    if ((ENFORCED_KEYS[kind] ?? []).includes(m[4])) out.set(m[1], problem);
+  }
+  return out;
+}
+
+/** The notice for a profile problem, the first time it is seen at this profile version; else undefined. */
+function noticeFor(profilePath, text) {
+  return noticeOnce(profilePath) ? text : undefined;
 }
 
 /** Inline-only decision for malformed input: the shipped secret-file names. */
@@ -291,11 +316,13 @@ function inlineDecision(input) {
 
 /**
  * Decides one Edit, Write or NotebookEdit call. Malformed input gets the inline secret-name check.
- * Every failure blocks: an unexpected error in the secret rules propagates, so guard.mjs blocks;
- * a profile that cannot be parsed or applied blocks with a message naming it, except a write to
- * the profile file itself, so it can be repaired.
+ * Outside a profiled workspace no rule applies (design section 23.7). Inside one, the shipped
+ * secret rules (secret files, secret text) always apply, and an unexpected error in them
+ * propagates, so guard.mjs blocks. Profile problems never block (section 9.1): a profile that
+ * cannot be read or applied leaves only the secret rules, an entry that cannot be applied is
+ * skipped, and either is said once per profile version through `notice`.
  * @param {{ cwd: string, tool_name: string, tool_input: object }} input
- * @returns {{ block: boolean, message?: string }}
+ * @returns {{ block: boolean, message?: string, notice?: string }}
  */
 export function decideWrite(input) {
   if (!input || typeof input !== "object" || !nonEmpty(input.cwd)) return inlineDecision(input);
@@ -306,7 +333,11 @@ export function decideWrite(input) {
   // AL is ALRIG's domain: never inspected.
   if (/\.al$/i.test(abs)) return { block: false };
 
-  // Rule 1, shipped defaults: no profile needed.
+  // Outside a profiled workspace the write guard applies no rule.
+  const profilePath = findProfile(abs);
+  if (!profilePath) return { block: false };
+
+  // Rule 1, shipped defaults.
   if (isSecretPath(abs)) return { block: true, message: secretFileText(basename(abs)) };
 
   // Rule 2: secret text the edit adds.
@@ -315,29 +346,29 @@ export function decideWrite(input) {
   const id = newSecret(before, after);
   if (id) return { block: true, message: secretText(id) };
 
-  // The governing profile; one that cannot be parsed or applied blocks every write but its own.
-  const profilePath = findProfile(abs);
-  if (!profilePath) return { block: false };
-  const target = realPathOf(abs);
-  const isProfile = keyOf(target) === keyOf(realPathOf(profilePath));
+  // The profile's own rules; a profile that cannot be read or applied leaves only the rules above.
   const { profile, error } = loadProfile(profilePath);
-  if (!profile) return isProfile ? { block: false } : { block: true, message: profileText(profilePath, loadReason(error)) };
-  const problem = profileProblem(profile);
-  if (problem) return isProfile ? { block: false } : { block: true, message: profileText(profilePath, problem) };
+  if (!profile) return { block: false, notice: noticeFor(profilePath, profileText(profilePath, profileErrorReason(error))) };
+  const shape = shapeProblem(profile);
+  if (shape) return { block: false, notice: noticeFor(profilePath, profileText(profilePath, shape)) };
 
-  // Rule 1 with the profile's secrets.files.
+  // Rule 1 with the profile's secrets.files, at the path and at its natural location.
   const opts = secretOptions(profile, workspaceRootOf(profilePath, profile));
   if (opts && (isSecretPath(abs, opts) || isSecretPath(naturalMapper(abs)(abs), opts))) {
     return { block: true, message: secretFileText(basename(abs)) };
   }
 
-  // Rules 3 to 6: forbidden patterns and direct invariants.
-  if (after === before) return { block: false };
-  if (!profile.forbidden.length && !profile.invariants.length) return { block: false };
+  // Rules 3 to 6: forbidden patterns and direct invariants, skipping entries that cannot be applied.
+  const skip = unusableRules(profile);
+  const notice = skip.size ? noticeFor(profilePath, ruleText(profilePath, skip.values().next().value)) : undefined;
+  const allow = { block: false, notice };
+  if (after === before) return allow;
+  const has = (v) => Array.isArray(v) && v.length > 0;
+  if (!has(profile.forbidden) && !has(profile.invariants)) return allow;
   try {
     const ws = openWorkspace(profilePath, profile);
-    return profileDecision(ws, target, before, after) ?? { block: false };
+    return profileDecision(ws, realPathOf(abs), before, after, skip) ?? allow;
   } catch {
-    return isProfile ? { block: false } : { block: true, message: profileText(profilePath, "an entry has an unexpected value") };
+    return { block: false, notice: noticeFor(profilePath, profileText(profilePath, "an entry has an unexpected value")) };
   }
 }
