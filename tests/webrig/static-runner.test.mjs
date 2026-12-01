@@ -495,3 +495,19 @@ test("a sibling below the top folder of its git repository is profile.stale, and
   assert.equal(r.out.bases.web, undefined);
   assert.deepEqual(fails(r.out, "invariant.web-console").map((x) => [x.file, x.new]), [["src/app.ts", true]]);
 });
+
+// ---------------------------------------------------------------- fingerprints follow the matched text
+
+test("editing other text on a line that holds an existing pattern match keeps the match existing", (t) => {
+  const p = project(t, { invariants: [CONSOLE_BAN] });
+  git(p.api, "checkout", "-q", "main");
+  writeTree(p.api, { "src/log.ts": "const a = \"x\"; console.log(a);\n" });
+  commitAll(p.api, "existing log");
+  git(p.api, "checkout", "-q", "-B", "feature");
+  writeTree(p.api, { "src/log.ts": "const total = 'x'; console.log(total);\n" });
+  commitAll(p.api, "rename a variable, change quotes");
+  const r = run(p.profilePath);
+  const f = fails(r.out, "invariant.no-console");
+  assert.deepEqual(f.map((x) => [x.file, x.new, x.evidence]), [["src/log.ts", false, "const total = 'x'; console.log(total);"]]);
+  assert.equal(r.code, 0, JSON.stringify(r.out.results.filter((x) => x.new)));
+});

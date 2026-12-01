@@ -269,7 +269,10 @@ function patternScan(st, id, entry, reason) {
       for (const m of text.matchAll(re)) {
         lines ??= lineStarts(text);
         const line = lineAt(lines, m.index);
-        fails.push(result(id, "FAIL", reason, { repo: repo.id, file: rel, line, evidence: evidenceLine(text, line) }));
+        // The fingerprint follows the matched text, so editing the rest of the line keeps the
+        // finding existing; the whole line stays the evidence a reader sees.
+        fails.push({ ...result(id, "FAIL", reason, { repo: repo.id, file: rel, line, evidence: evidenceLine(text, line) }),
+          match: redact(m[0]) });
       }
     }
   }

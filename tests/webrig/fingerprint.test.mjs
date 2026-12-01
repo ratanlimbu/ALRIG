@@ -58,3 +58,12 @@ test("assignFingerprints numbers identical findings by line, keeps order, does n
   assert.equal(input[0].fingerprint, undefined);
   assert.notEqual(out[0], input[0]);
 });
+
+test("a match, when given, is the fingerprint's text instead of the evidence", () => {
+  const a = fingerprint({ ...base, evidence: "const a = \"x\"; log(a);", match: "log(" });
+  const b = fingerprint({ ...base, evidence: "const total = 'x'; log(total);", match: "log(" });
+  assert.equal(a, b);
+  assert.notEqual(a, fingerprint({ ...base, evidence: "const a = \"x\"; log(a);" }));
+  const [x, y] = assignFingerprints([{ ...base, line: 1, match: "log(", evidence: "one" }, { ...base, line: 2, match: "log(", evidence: "two" }]);
+  assert.notEqual(x.fingerprint, y.fingerprint, "two matches of the same text are occurrences 0 and 1");
+});

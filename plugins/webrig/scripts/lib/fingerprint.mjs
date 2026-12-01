@@ -4,21 +4,28 @@ import { createHash } from "node:crypto";
 /** @param {string} text */
 export const normaliseEvidence = (text) => String(text).replace(/\s+/g, " ").trim();
 
-/** @param {{ id: string, repo: string|null, file: string|null, evidence: string|null, occurrence: number }} r */
+/**
+ * The text a result is identified by: its `match` (the redacted matched text of a pattern-ban or
+ * forbidden finding) when it has one, else its evidence. `match` is never written to a report.
+ * @param {{ match?: string|null, evidence: string|null }} r
+ */
+const keyText = (r) => normaliseEvidence(r.match ?? r.evidence ?? "");
+
+/** @param {{ id: string, repo: string|null, file: string|null, evidence: string|null, match?: string|null, occurrence: number }} r */
 export function fingerprint(r) {
-  const key = [r.id, r.repo ?? "", r.file ?? "", normaliseEvidence(r.evidence ?? ""), String(r.occurrence)].join("\u0000");
+  const key = [r.id, r.repo ?? "", r.file ?? "", keyText(r), String(r.occurrence)].join("\u0000");
   return createHash("sha256").update(key).digest("hex").slice(0, 32);
 }
 
 /**
  * Returns new result objects, in input order, with `fingerprint` set. Within each
- * (repo, file, id, normalised evidence) group, occurrence is 0, 1, ... by line.
+ * (repo, file, id, normalised match or evidence) group, occurrence is 0, 1, ... by line.
  * @param {object[]} results
  */
 export function assignFingerprints(results) {
   const groups = new Map();
   results.forEach((r, i) => {
-    const k = JSON.stringify([r.repo ?? "", r.file ?? "", r.id, normaliseEvidence(r.evidence ?? "")]);
+    const k = JSON.stringify([r.repo ?? "", r.file ?? "", r.id, keyText(r)]);
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(i);
   });
