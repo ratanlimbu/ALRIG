@@ -41,6 +41,30 @@ test("extra globs match relative to the workspace root", () => {
   assert.ok(!isSecretPath("/ws/other/a.json", { extraGlobs: ["deploy/*.json"], workspaceRoot: "/ws" }));
 });
 
+test("windowsPath and msysPath normalise on win32 only", async () => {
+  const { windowsPath, msysPath, pathForms } = await import("../../plugins/webrig/scripts/lib/secrets.mjs");
+  const opts = { extraGlobs: ["app/config/prod.json"], workspaceRoot: "/ws" };
+  if (process.platform !== "win32") {
+    for (const p of ["/ws/app/config/prod.json.", "/ws/app/config/prod.json ", "/c/ws/a"]) assert.equal(windowsPath(p), p);
+    assert.equal(msysPath("/c/ws/a"), null);
+    assert.deepEqual(pathForms("/ws", "/c/ws/a"), ["/c/ws/a"]);
+    assert.ok(!isSecretPath("/ws/app/config/prod.json.", opts));
+    assert.ok(!isSecretPath("/r/appsettings" + ".Production.json."));
+    return;
+  }
+  assert.equal(windowsPath("C:\\ws\\app.\\config \\prod.json. ."), "C:\\ws\\app\\config\\prod.json");
+  assert.equal(windowsPath("C:/ws/../a/./b"), "C:/ws/../a/./b");
+  assert.ok(isSecretPath("C:\\ws\\app\\config\\prod.json.", { extraGlobs: ["app/config/prod.json"], workspaceRoot: "C:\\ws" }));
+  assert.ok(isSecretPath("C:\\r\\appsettings" + ".Production.json "));
+  const drive = process.cwd()[0];
+  assert.equal(msysPath(`/${drive.toLowerCase()}/ws/a`), `${drive.toUpperCase()}:/ws/a`);
+  assert.equal(msysPath(`/${drive.toLowerCase()}`), `${drive.toUpperCase()}:/`);
+  assert.equal(msysPath("/cd/ws"), null);
+  assert.equal(msysPath("C:/ws"), null);
+  assert.equal(pathForms("C:\\x", `/${drive}/ws/a`).length, 2);
+  assert.equal(pathForms("C:\\x", "a/b").length, 1);
+});
+
 test("secretOptions anchors at the natural root and also at a differing runtime root", () => {
   const profile = { secrets: { files: ["app/config/prod.json"] } };
   assert.deepEqual(secretOptions(profile, "/ws", "/ws"), { extraGlobs: ["app/config/prod.json"], workspaceRoot: "/ws" });

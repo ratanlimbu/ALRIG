@@ -3,7 +3,7 @@ import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { findProfile, findRepoRoot, naturalMapper, noticeOnce } from "./lib/lookup.mjs";
 import { loadProfile, profileErrorReason, workspaceRootOf } from "./lib/profile.mjs";
-import { INLINE_SECRET_REGEXES, isSecretPath, secretOptions as profileSecretOptions } from "./lib/secrets.mjs";
+import { INLINE_SECRET_REGEXES, isSecretPath, pathForms, realPathOf, windowsPath, secretOptions as profileSecretOptions } from "./lib/secrets.mjs";
 import { matchGlob, toPosix } from "./lib/glob.mjs";
 // files.mjs loads child_process on first use only, so Read and shell calls never pay for it.
 import { listGitlinks, listRepoFiles } from "./lib/files.mjs";
@@ -87,12 +87,27 @@ function makePrefilter(opts) {
     tails.some((s) => matchGlob(s, name, { caseInsensitive: true }));
 }
 
+/**
+ * The first blocking decision for the forms of a path argument (pathForms: as given and, on win32,
+ * its MSYS-style reading), else an allow.
+ */
+function firstBlock(forms, decide) {
+  for (const abs of forms) {
+    const d = decide(abs);
+    if (d.block) return d;
+  }
+  return { block: false };
+}
+
 // ---------------------------------------------------------------- Read
 
 function readDecision(cwd, ti) {
   const raw = [ti.file_path, ti.notebook_path].find(nonEmpty);
   if (!raw) return { block: false };
-  const abs = resolve(cwd, raw);
+  return firstBlock(pathForms(cwd, raw), (abs) => readOne(cwd, abs));
+}
+
+function readOne(cwd, abs) {
   const hit = { block: true, message: blockedText(basename(abs)) };
   // Shipped defaults first: a default secret blocks without loading any profile.
   if (isSecretPath(abs)) return hit;
@@ -161,7 +176,10 @@ function grepCandidates(root) {
 }
 
 function grepDecision(cwd, ti) {
-  const given = resolve(cwd, nonEmpty(ti.path) ? ti.path : ".");
+  return firstBlock(pathForms(cwd, nonEmpty(ti.path) ? ti.path : "."), (given) => grepOne(cwd, ti, given));
+}
+
+function grepOne(cwd, ti, given) {
   const root = real(given);
   const opts = secretOptions(root);
   const natural = opts.extraGlobs ? naturalMapper(root) : (p) => p;
@@ -311,15 +329,19 @@ function shellDecision(cwd, ti) {
     const viaCwd = natural(abs);
     if (viaCwd !== abs && isSecretPath(viaCwd, opts)) return true;
     could ??= makePrefilter(opts);
-    if (!could(lastSegment(abs))) return false;
+    // The name as typed, or the name it resolves to (a symlink, an 8.3 short name), could match.
+    // Only a path that exists can resolve to another name, so only one is resolved.
+    if (!could(lastSegment(windowsPath(abs))) &&
+        !(existsSync(abs) && could(lastSegment(windowsPath(realPathOf(abs)))))) return false;
     const own = ownNatural(abs);
     return own !== abs && own !== viaCwd && isSecretPath(own, opts);
   };
   const check = (opts, natural) => {
     for (const tok of tokens) {
-      const abs = resolve(cwd, tok);
-      if (natural ? profiledSecret(abs, opts, natural) : isSecretPath(abs, opts)) {
-        return { block: true, message: blockedText(lastSegment(tok) || tok) };
+      for (const abs of pathForms(cwd, tok)) {
+        if (natural ? profiledSecret(abs, opts, natural) : isSecretPath(abs, opts)) {
+          return { block: true, message: blockedText(lastSegment(tok) || tok) };
+        }
       }
     }
     return null;

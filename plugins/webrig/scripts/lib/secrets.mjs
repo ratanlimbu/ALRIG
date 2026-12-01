@@ -39,6 +39,46 @@ function isDefaultSecret(path) {
   return matchAny(DEFAULT_SECRET_GLOBS, base, { caseInsensitive: true });
 }
 
+const WIN32 = process.platform === "win32";
+
+/**
+ * The path as Windows opens it: on win32, each segment without its trailing dots and spaces
+ * (`prod.json.` and `prod.json ` open prod.json). A segment of only dots and spaces is kept.
+ * Unchanged on other platforms.
+ * @param {string} p @returns {string}
+ */
+export function windowsPath(p) {
+  if (!WIN32 || !/[. ](?=[\\/]|$)/.test(p)) return p;
+  return p.split(/([\\/])/).map((s) => (s === "/" || s === "\\" || /^[. ]*$/.test(s) ? s : s.replace(/[. ]+$/, ""))).join("");
+}
+
+/**
+ * On win32, an MSYS-style absolute path `/c/rest` as `C:/rest` when drive C: exists; otherwise
+ * null. Only a single-letter first segment is read as a drive. Always null on other platforms.
+ * @param {string} p @returns {string|null}
+ */
+export function msysPath(p) {
+  if (!WIN32) return null;
+  const m = /^[\\/]([A-Za-z])(?:[\\/](.*))?$/s.exec(String(p));
+  if (!m) return null;
+  const drive = m[1].toUpperCase() + ":/";
+  try { if (!existsSync(drive)) return null; } catch { return null; }
+  return drive + (m[2] ?? "");
+}
+
+/**
+ * The absolute paths a guard judges for a path argument: `raw` resolved against `cwd`, and on
+ * win32 also its MSYS-style reading (`/c/rest` as `C:/rest`) when that differs. Never throws.
+ * @param {string} cwd @param {string} raw @returns {string[]}
+ */
+export function pathForms(cwd, raw) {
+  const abs = resolve(cwd, raw);
+  const m = msysPath(raw);
+  if (m === null) return [abs];
+  const alt = resolve(m);
+  return alt === abs ? [abs] : [abs, alt];
+}
+
 /** Normalise separators and dot segments, so a path that does not exist yet cannot dodge a glob. */
 function normalize(p) {
   const n = posix.normalize(toPosix(p));
@@ -83,9 +123,17 @@ export function realPathOf(p) {
 /**
  * True when the path, or what it resolves to, is a secret file: a shipped default, or one of
  * `opts.extraGlobs` relative to `opts.workspaceRoot` or, when set, `opts.alsoWorkspaceRoot`.
- * Never throws; fails closed.
+ * On win32 the path is judged as given and as Windows opens it (windowsPath: `prod.json.` opens
+ * prod.json); either makes it secret. Never throws; fails closed.
  */
 export function isSecretPath(absPath, opts) {
+  if (secretPathAsGiven(absPath, opts)) return true;
+  let opened = absPath;
+  try { opened = windowsPath(String(absPath)); } catch { /* judged as given */ }
+  return opened !== absPath && opened !== String(absPath) && secretPathAsGiven(opened, opts);
+}
+
+function secretPathAsGiven(absPath, opts) {
   let byDefault = false;
   try { byDefault = isDefaultSecret(String(absPath)); } catch { /* keep false */ }
   if (byDefault) return true;

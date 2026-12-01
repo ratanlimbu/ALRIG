@@ -343,6 +343,16 @@ test("secrets.files applies in a git worktree of a profiled repo", (t) => {
   assert.equal(guard(tree, ...write(tree, "config/x.json", "{}")).code, 0);
 });
 
+test("on win32 a write to a path with trailing dots or spaces is judged as the file Windows opens", (t) => {
+  if (process.platform !== "win32") return t.skip("Windows drops trailing dots and spaces; POSIX does not");
+  const { root } = profiled(t, { repos: [{ id: "app", path: "." }], workspaceRoot: "..",
+    secrets: { files: ["app/config/prod.json"] } });
+  for (const rel of [ENV + ".", "config/prod.json.", "config/prod.json ", "appsettings" + ".Production.json."]) {
+    assert.equal(guard(root, ...write(root, rel, "{}")).code, 2, `Write of "${rel}"`);
+  }
+  assert.equal(guard(root, ...write(root, "config/other.json.", "{}")).code, 0, "Write of other.json.");
+});
+
 test("secrets.files applies in a worktree of the profile's own repo outside the workspace folder", (t) => {
   const { root } = profiled(t, { repos: [{ id: "app", path: "." }], workspaceRoot: "..",
     secrets: { files: ["app/config/prod.json"] } }, { "config/prod.json": "{}" });

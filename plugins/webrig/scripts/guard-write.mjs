@@ -4,7 +4,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { basename, join, resolve, isAbsolute } from "node:path";
 import { findProfile, naturalMapper, noticeOnce } from "./lib/lookup.mjs";
 import { loadProfile, openWorkspace, parseRef, validateRules, refCovers, pathKey, profileErrorReason, workspaceRootOf } from "./lib/profile.mjs";
-import { SECRET_PATTERNS, isSecretPath, realPathOf, INLINE_SECRET_REGEXES, secretOptions } from "./lib/secrets.mjs";
+import { SECRET_PATTERNS, isSecretPath, pathForms, realPathOf, INLINE_SECRET_REGEXES, secretOptions } from "./lib/secrets.mjs";
 import { toPosix } from "./lib/glob.mjs";
 import { SOURCE_EXTENSIONS, isSourceFile } from "./lib/files.mjs";
 import { createResolver, parseImportsText } from "./lib/imports.mjs";
@@ -329,16 +329,19 @@ export function decideWrite(input) {
   const ti = input.tool_input && typeof input.tool_input === "object" ? input.tool_input : {};
   const raw = input.tool_name === "NotebookEdit" ? ti.notebook_path : ti.file_path;
   if (!nonEmpty(raw)) return { block: false };
-  const abs = isAbsolute(raw) ? resolve(raw) : resolve(input.cwd, raw);
+  // The path as given and, on win32, its MSYS-style reading (/c/rest as C:/rest); secret files
+  // are judged at both.
+  const forms = pathForms(isAbsolute(raw) ? "/" : input.cwd, raw);
+  const abs = forms[0];
   // AL is ALRIG's domain: never inspected.
   if (/\.al$/i.test(abs)) return { block: false };
 
   // Outside a profiled workspace the write guard applies no rule.
-  const profilePath = findProfile(abs);
+  const profilePath = forms.reduce((found, f) => found ?? findProfile(f), null);
   if (!profilePath) return { block: false };
 
   // Rule 1, shipped defaults.
-  if (isSecretPath(abs)) return { block: true, message: secretFileText(basename(abs)) };
+  if (forms.some((f) => isSecretPath(f))) return { block: true, message: secretFileText(basename(abs)) };
 
   // Rule 2: secret text the edit adds.
   const before = readBefore(abs);
@@ -358,7 +361,7 @@ export function decideWrite(input) {
   const runtimeRoot = workspaceRootOf(profilePath, profile);
   const opts = secretOptions(profile, runtimeRoot) &&
     secretOptions(profile, workspaceRootOf(naturalMapper(profilePath)(profilePath), profile), runtimeRoot);
-  if (opts && (isSecretPath(abs, opts) || isSecretPath(naturalMapper(abs)(abs), opts))) {
+  if (opts && forms.some((f) => isSecretPath(f, opts) || isSecretPath(naturalMapper(f)(f), opts))) {
     return { block: true, message: secretFileText(basename(abs)) };
   }
 
