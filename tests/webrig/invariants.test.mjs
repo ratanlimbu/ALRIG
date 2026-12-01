@@ -32,6 +32,8 @@ function workspace(t, repos, extra = {}) {
 const run = (ws, invariants = [], forbidden = []) =>
   runInvariants(ws, { invariants, forbidden }).filter((r) => r.id !== "runner.no-typescript");
 const byId = (results, id) => results.filter((r) => r.id === id);
+/** The tag a not-checked reason starts with, such as "Target missing"; the rest of the reason is a sentence. */
+const tag = (r) => /^([A-Z][a-z]+(?: [a-z]+)?):/.exec(r.reason)?.[1] ?? r.reason;
 
 // ---------------------------------------------------------------- import-ban
 
@@ -60,7 +62,7 @@ test("import-ban: no violation gives one location-less PASS", (t) => {
 test("import-ban: an allowedIn matching no file is target missing, never PASS", (t) => {
   const ws = workspace(t, { api: { "src/a.ts": "export {};\n" } });
   const res = byId(run(ws, [REDIS_BAN]), "invariant.redis-iface");
-  assert.deepEqual(res.map((r) => [r.status, r.reason]), [["UNVERIFIED", "target missing"]]);
+  assert.deepEqual(res.map((r) => [r.status, tag(r)]), [["UNVERIFIED", "Target missing"]]);
 });
 
 test("import-ban: a module given as repoId:path matches resolved imports of it", (t) => {
@@ -102,11 +104,11 @@ test("call-ban: no banned file reaching the client gives PASS", (t) => {
 
 test("call-ban: a missing client is target missing; under planned it is planned", (t) => {
   const ws = workspace(t, { api: { "src/modules/a.ts": "export {};\n" } });
-  assert.deepEqual(byId(run(ws, [CALL_BAN]), "invariant.no-host-on-request").map((r) => [r.status, r.reason]),
-    [["UNVERIFIED", "target missing"]]);
+  assert.deepEqual(byId(run(ws, [CALL_BAN]), "invariant.no-host-on-request").map((r) => [r.status, tag(r)]),
+    [["UNVERIFIED", "Target missing"]]);
   ws.profile.planned = ["api:src/bc/**"];
-  assert.deepEqual(byId(run(ws, [CALL_BAN]), "invariant.no-host-on-request").map((r) => [r.status, r.reason]),
-    [["UNVERIFIED", "planned"]]);
+  assert.deepEqual(byId(run(ws, [CALL_BAN]), "invariant.no-host-on-request").map((r) => [r.status, tag(r)]),
+    [["UNVERIFIED", "Planned"]]);
 });
 
 test("call-ban: a chain into another repo through tsconfig paths names repoId:path", (t) => {
@@ -246,7 +248,7 @@ test("call-budget: with a command it runs it; with command null it needs review;
     { id: "rule", source: "D10", kind: "review", rule: "Headers only select." },
   ]);
   assert.deepEqual(byId(res, "invariant.budget").map((r) => r.status), ["PASS"]);
-  assert.deepEqual(byId(res, "invariant.judged").map((r) => [r.status, r.reason]), [["UNVERIFIED", "needs review"]]);
+  assert.deepEqual(byId(res, "invariant.judged").map((r) => [r.status, tag(r)]), [["UNVERIFIED", "Needs review"]]);
   assert.deepEqual(byId(res, "invariant.rule"), []);
 });
 
@@ -331,4 +333,29 @@ test("with TypeScript the scanner gives the same results", { skip: typescriptDir
   assert.equal(byId(b, "runner.no-typescript").length, 0);
   assert.deepEqual(strip(b), strip(a.filter((r) => r.id !== "runner.no-typescript")));
   assert.equal(byId(b, "invariant.no-host-on-request")[0].evidence, "src/modules/a.ts -> src/lib/reexport.ts");
+});
+
+// ---------------------------------------------------------------- scopes that match nothing
+
+test("call-ban: a bannedIn that matches no file is target missing, never PASS", (t) => {
+  const ws = workspace(t, { api: { "src/bc/host-client.ts": "export const host = 1;\n", "src/other.ts": "export {};\n" } });
+  const res = byId(run(ws, [CALL_BAN]), "invariant.no-host-on-request");
+  assert.deepEqual(res.map((r) => [r.status, tag(r), r.evidence]),
+    [["UNVERIFIED", "Target missing", "api:src/modules/**"]]);
+});
+
+test("forbidden: an in naming a tier no repo holds is tier missing, never PASS", (t) => {
+  const f = { id: "no-dyn", rule: "The browser never calls Dynamics.", pattern: "dynamics[.]com", in: ["spa"] };
+  const ws = workspace(t, { api: { "src/a.ts": "const u = \"https://x.dynamics.com\";\n" } });
+  const res = byId(run(ws, [], [f]), "forbidden.no-dyn");
+  assert.deepEqual(res.map((r) => [r.status, tag(r), r.evidence]), [["UNVERIFIED", "Tier missing", "spa"]]);
+  assert.equal(res[0].reason, "Tier missing: no profiled repo holds tier spa, so forbidden rule no-dyn is not checked there; add the tier to a repo in the profile or correct the rule.");
+});
+
+test("pattern-ban: an in ref that matches no file is target missing; under planned it is planned", (t) => {
+  const inv = { id: "no-mock", source: "R4", kind: "pattern-ban", pattern: "mockData", in: ["api:src/later/**"] };
+  const ws = workspace(t, { api: { "src/a.ts": "const m = mockData;\n" } });
+  assert.deepEqual(byId(run(ws, [inv]), "invariant.no-mock").map((r) => [r.status, tag(r)]), [["UNVERIFIED", "Target missing"]]);
+  ws.profile.planned = ["api:src/later/**"];
+  assert.deepEqual(byId(run(ws, [inv]), "invariant.no-mock").map((r) => [r.status, tag(r)]), [["UNVERIFIED", "Planned"]]);
 });

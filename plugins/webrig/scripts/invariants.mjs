@@ -156,12 +156,48 @@ function packageEntry(repo, subpath, byKey) {
   return null;
 }
 
-/** UNVERIFIED for a ref that names nothing yet: planned when under the profile's planned list. */
-function missing(ws, id, ref) {
+/** How a reason names a rule: "invariant <id> (<source>)" or "forbidden rule <id>". */
+const ruleName = (id, entry) => (id.startsWith("forbidden.") ? `forbidden rule ${entry.id}` : `invariant ${withSource(entry)}`);
+
+/**
+ * UNVERIFIED for a ref that names nothing yet: planned when under the profile's planned list,
+ * else target missing. `what` names the rule in the reason.
+ */
+function missing(ws, id, ref, what) {
   let p = null;
   try { p = parseRef(ref); } catch { p = null; }
   const planned = p ? isPlanned(ws, p.repoId, p.glob) : false;
-  return result(id, "UNVERIFIED", planned ? "planned" : "target missing", { repo: p?.repoId ?? null, evidence: ref });
+  const reason = planned
+    ? `Planned: ${ref} does not exist yet, so ${what} is not checked against it.`
+    : `Target missing: ${ref} matches no file, so ${what} is not checked against it; correct the path or add it to planned.`;
+  return result(id, "UNVERIFIED", reason, { repo: p?.repoId ?? null, evidence: ref });
+}
+
+/**
+ * When the scope entries (tier ids or repoId:path refs) resolve to no file at all: one
+ * UNVERIFIED per entry, `tier missing` for a tier no profiled repo holds, else as missing().
+ * Empty when the scope holds a file.
+ */
+function emptyScope(ws, st, id, entries, what) {
+  const list = Array.isArray(entries) ? entries.filter(isStr) : [];
+  const files = st.scopeFiles(list);
+  for (const set of files.values()) if (set.size) return [];
+  if (!list.length) {
+    return [result(id, "UNVERIFIED", `Target missing: ${what} names no path or tier, so it is not checked; add one to the rule.`)];
+  }
+  return list.map((entry) => {
+    let ref = null;
+    try { ref = parseRef(entry); } catch { ref = null; }
+    if (ref) return missing(ws, id, entry, what);
+    if (!ws.repos.some((r) => r.tiers.includes(entry))) {
+      return result(id, "UNVERIFIED",
+        `Tier missing: no profiled repo holds tier ${entry}, so ${what} is not checked there; add the tier to a repo in the profile or correct the rule.`,
+        { evidence: entry });
+    }
+    return result(id, "UNVERIFIED",
+      `Target missing: tier ${entry} holds no file, so ${what} is not checked there; check the repo's tierPaths or correct the rule.`,
+      { evidence: entry });
+  });
 }
 
 const byLocation = (a, b) =>
@@ -186,7 +222,7 @@ function importBan(ws, st, inv) {
   let moduleSet = null;
   if (asPath) {
     const m = st.refFiles(module);
-    if (!m.repo || !m.files.length) return [missing(ws, id, module)];
+    if (!m.repo || !m.files.length) return [missing(ws, id, module, ruleName(id, inv))];
     moduleSet = new Set(m.files.map((f) => st.absOf(m.repo, f)));
   }
   const hits = asPath
@@ -196,13 +232,13 @@ function importBan(ws, st, inv) {
   const allowed = new Set();
   for (const ref of inv.allowedIn) {
     const a = st.refFiles(ref);
-    if (!a?.repo || !a.files.length) { out.push(missing(ws, id, ref)); continue; }
+    if (!a?.repo || !a.files.length) { out.push(missing(ws, id, ref, ruleName(id, inv))); continue; }
     for (const f of a.files) allowed.add(st.absOf(a.repo, f));
   }
 
   const reason = inv.allowedIn.length
-    ? `This file imports ${module}, which invariant ${withSource(inv)} allows only in ${inv.allowedIn.join(", ")}. Move the code there or change the invariant.`
-    : `This file imports ${module}, which invariant ${withSource(inv)} does not allow anywhere. Remove the import or change the invariant.`;
+    ? `This file imports ${module}, which invariant ${withSource(inv)} allows only in ${inv.allowedIn.join(", ")}; move the code there or change the invariant.`
+    : `This file imports ${module}, which invariant ${withSource(inv)} does not allow anywhere; remove the import or change the invariant.`;
   const graph = st.getGraph();
   const fails = [];
   for (const [abs, edges] of graph) {
@@ -223,7 +259,7 @@ function importBan(ws, st, inv) {
 function callBan(ws, st, inv) {
   const id = `invariant.${inv.id}`;
   const client = st.refFiles(inv.client);
-  if (!client?.repo || !client.files.length) return [missing(ws, id, inv.client)];
+  if (!client?.repo || !client.files.length) return [missing(ws, id, inv.client, ruleName(id, inv))];
   const clientSet = new Set(client.files.map((f) => st.absOf(client.repo, f)));
   const isTarget = (t) => t.kind === "file" && clientSet.has(t.path);
 
@@ -232,9 +268,11 @@ function callBan(ws, st, inv) {
     const b = st.refFiles(ref);
     if (b?.repo) for (const f of b.files) if (isSourceFile(f)) banned.add(st.absOf(b.repo, f));
   }
+  // A ban over no source file proves nothing: say so rather than PASS.
+  if (!banned.size) return inv.bannedIn.map((ref) => missing(ws, id, ref, ruleName(id, inv)));
 
   const graph = st.getGraph();
-  const reason = `This file reaches ${inv.client} through its imports, which invariant ${withSource(inv)} bans in ${inv.bannedIn.join(", ")}. Make the call outside those paths or change the invariant.`;
+  const reason = `This file reaches ${inv.client} through its imports, which invariant ${withSource(inv)} bans in ${inv.bannedIn.join(", ")}; make the call outside those paths or change the invariant.`;
   const fails = [];
   for (const abs of banned) {
     if (clientSet.has(abs) || !graph.has(abs)) continue;
@@ -295,17 +333,21 @@ function lineAt(starts, index) {
   return lo + 1;
 }
 
-function patternBan(st, inv) {
+function patternBan(ws, st, inv) {
   const id = `invariant.${inv.id}`;
-  const reason = `This text matches a pattern that invariant ${withSource(inv)} bans in ${inv.in.join(", ")}. Remove it or change the invariant.`;
+  const empty = emptyScope(ws, st, id, inv.in, ruleName(id, inv));
+  if (empty.length) return empty;
+  const reason = `This text matches a pattern that invariant ${withSource(inv)} bans in ${inv.in.join(", ")}; remove it or change the invariant.`;
   const fails = patternScan(st, id, inv, reason);
   return fails.length ? fails : [result(id, "PASS", "No file in scope matches the banned pattern.")];
 }
 
-function forbiddenRule(st, f) {
+function forbiddenRule(ws, st, f) {
   const id = `forbidden.${f.id}`;
+  const empty = emptyScope(ws, st, id, f.in, ruleName(id, f));
+  if (empty.length) return empty;
   const rule = f.rule.trim().replace(/[.\s]+$/, "");
-  const reason = `This text breaks forbidden rule ${f.id} (${rule}). Remove it or change the rule.`;
+  const reason = `This text breaks forbidden rule ${f.id} (${rule}); remove it or change the rule.`;
   const fails = patternScan(st, id, f, reason);
   return fails.length ? fails : [result(id, "PASS", "No file in scope matches the forbidden pattern.")];
 }
@@ -326,7 +368,10 @@ function runCommand(ws, inv) {
   const id = `invariant.${inv.id}`;
   const { id: repoId, repo } = commandRepo(ws, inv.repo);
   if (!repo || !repo.exists) {
-    return [result(id, "UNVERIFIED", "target missing", { repo: repoId, evidence: redact(inv.command) })];
+    const where = repoId ? `repo ${repoId} was not found` : "the profile names no repo to run it in";
+    return [result(id, "UNVERIFIED",
+      `Target missing: ${where}, so the command of invariant ${withSource(inv)} did not run; ${repoId ? `pass --repo ${repoId}=<path> or correct the invariant` : "add the repo to the profile"}.`,
+      { repo: repoId, evidence: redact(inv.command) })];
   }
   const r = spawnSync(inv.command, { cwd: repo.root, shell: true, timeout: COMMAND_TIMEOUT_MS, encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024, windowsHide: true });
@@ -402,11 +447,11 @@ export function runInvariants(ws, rules) {
       switch (inv.kind) {
         case "import-ban": results.push(...importBan(ws, st, inv)); break;
         case "call-ban": results.push(...callBan(ws, st, inv)); break;
-        case "pattern-ban": results.push(...patternBan(st, inv)); break;
+        case "pattern-ban": results.push(...patternBan(ws, st, inv)); break;
         case "command": results.push(...runCommand(ws, inv)); break;
         case "call-budget":
           results.push(...(inv.command === null
-            ? [result(`invariant.${inv.id}`, "UNVERIFIED", "needs review")]
+            ? [result(`invariant.${inv.id}`, "UNVERIFIED", `Needs review: call budget ${withSource(inv)} has no command, so a reviewer judges it.`)]
             : runCommand(ws, inv)));
           break;
         default: break; // review: judged by the reviewer, not in static runs
@@ -415,7 +460,7 @@ export function runInvariants(ws, rules) {
   }
   if (Array.isArray(forbidden)) {
     forbidden.forEach((f, i) => {
-      if (!problems.has(`forbidden[${i}]`)) results.push(...forbiddenRule(st, f));
+      if (!problems.has(`forbidden[${i}]`)) results.push(...forbiddenRule(ws, st, f));
     });
   }
   return results;
