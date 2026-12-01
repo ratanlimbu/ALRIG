@@ -306,7 +306,7 @@ function run(values, temp) {
   const sarifAnchors = (ws) => {
     const own = ownRepo(ws);
     return { primaryRepo: own?.id ?? null,
-      profileRel: toPosix(relative(own ? ws.profileRepoRoot : ws.workspaceRoot, profilePath)) };
+      profileRel: toPosix(relative(own ? ws.profileRepoRoot : ws.runtimeWorkspaceRoot, profilePath)) };
   };
 
   const finish = (ws, mode, bases, results, rules, mustFail = false) => {

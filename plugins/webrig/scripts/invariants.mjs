@@ -29,7 +29,7 @@ const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 function scanState(ws) {
   const repos = ws.repos.filter((r) => r.exists);
   // secrets.files is matched at each repo's natural location, wherever the repo is checked out.
-  const secretOpts = secretOptions(ws.profile, ws.workspaceRoot);
+  const secretOpts = secretOptions(ws.profile, ws.workspaceRoot, ws.runtimeWorkspaceRoot);
   const fileLists = new Map();
   /** Repo-relative files of a repo that are not secret files. */
   const filesOf = (repo) => {

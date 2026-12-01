@@ -144,6 +144,26 @@ test("secrets.files applies in a git worktree of a profiled sibling, at the sibl
   assert.equal(guard(tree, "Read", { file_path: join(tree, "src", "a.ts") }).code, 0);
 });
 
+test("secrets.files applies in a worktree of the profile's own repo outside the workspace folder", (t) => {
+  const ws = tempDir("wr-gr-", t);
+  const root = join(ws, "app");
+  initRepo(root, { "src/a.ts": "x", "config/prod.json": "{}", ".claude/webrig.json": JSON.stringify({ schemaVersion: 1,
+    repos: [{ id: "app", path: "." }], secrets: { files: ["app/config/prod.json"] }, workspaceRoot: ".." }) });
+  // workspaceRoot ".." read from the worktree's own profile copy would point at neither location.
+  const trees = [join(root, ".claude", "worktrees", "w1"), join(tempDir("wr-gr-far-", t), "deep", "w2")];
+  for (const tree of trees) {
+    execFileSync("git", ["worktree", "add", "-q", "--detach", tree, "main"], { cwd: root, stdio: "ignore" });
+    t.after(() => { try { execFileSync("git", ["worktree", "remove", "--force", tree], { cwd: root, stdio: "ignore" }); } catch { /* temp */ } });
+  }
+  for (const tree of trees) {
+    assert.equal(guard(tree, "Read", { file_path: join(tree, "config", "prod.json") }).code, 2, `Read in ${tree}`);
+    assert.equal(guard(tree, "Grep", { pattern: "x", path: "config" }).code, 2, `Grep in ${tree}`);
+    assert.equal(guard(tree, "Grep", { pattern: "x" }).code, 2, `Grep of the tree ${tree}`);
+    assert.equal(guard(tree, "Bash", { command: "cat config/prod.json" }).code, 2, `Bash in ${tree}`);
+    assert.equal(guard(tree, "Read", { file_path: join(tree, "src", "a.ts") }).code, 0, `Read of a.ts in ${tree}`);
+  }
+});
+
 test("fail-safe: a guard module that throws on load still blocks .env and allows a.ts", (t) => {
   const { root } = repo(t, {}, { [ENV]: "A=" + "1\n" });
   const env = { WEBRIG_TEST_THROW: "1" };

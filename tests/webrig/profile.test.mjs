@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { rmSync } from "node:fs";
+import { rmSync, realpathSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tempDir, writeTree, initRepo, commitAll } from "./helpers.mjs";
 import {
   parseProfileText, loadProfile, openWorkspace, parseRef, filesForRef, filesForTier, isPlanned, validateRules,
@@ -86,6 +87,31 @@ test("openWorkspace resolves repos and exists", (t) => {
   const w2 = openWorkspace(p, profile, { repoOverrides: { web: ws } });
   assert.equal(w2.repos.find((r) => r.id === "web").root, ws);
   assert.equal(w2.repos.find((r) => r.id === "web").exists, true);
+});
+
+test("openWorkspace from a linked worktree anchors secrets at the main checkout; repo roots stay in the worktree", (t) => {
+  const ws = tempDir("webrig-ws-", t);
+  const app = join(ws, "app");
+  initRepo(app, { ".claude/webrig.json": JSON.stringify({ schemaVersion: 1, workspaceRoot: "..",
+    repos: [{ id: "app", path: "." }, { id: "web", path: "../web" }] }) });
+  const tree = join(app, ".claude", "worktrees", "w1");
+  execFileSync("git", ["worktree", "add", "-q", "--detach", tree, "main"], { cwd: app, stdio: "ignore" });
+  t.after(() => { try { execFileSync("git", ["worktree", "remove", "--force", tree], { cwd: app, stdio: "ignore" }); } catch { /* temp */ } });
+  const p = join(tree, ".claude", "webrig.json");
+  const w = openWorkspace(p, loadProfile(p).profile);
+  const mainWs = realpathSync.native(ws);
+  assert.equal(w.workspaceRoot, mainWs);
+  assert.equal(w.runtimeWorkspaceRoot, join(app, ".claude", "worktrees"));
+  assert.equal(w.profileRepoRoot, tree);
+  assert.equal(w.repos.find((r) => r.id === "app").root, tree);
+  assert.equal(w.repos.find((r) => r.id === "app").naturalRoot, join(mainWs, "app"));
+  assert.equal(w.repos.find((r) => r.id === "web").root, join(app, ".claude", "worktrees", "web"));
+  assert.equal(w.repos.find((r) => r.id === "web").naturalRoot, join(mainWs, "web"));
+  // From the main checkout itself nothing differs.
+  const m = openWorkspace(join(app, ".claude", "webrig.json"), loadProfile(p).profile);
+  assert.equal(m.workspaceRoot, ws);
+  assert.equal(m.runtimeWorkspaceRoot, ws);
+  assert.equal(m.repos.find((r) => r.id === "app").naturalRoot, app);
 });
 
 test("loadProfile reports a missing or unreadable file without an error code", (t) => {

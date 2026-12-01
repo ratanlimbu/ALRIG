@@ -1,6 +1,6 @@
 // Profile loader, defaults, workspace resolution and refs. No dependencies; Node 22+.
-import { readFileSync, statSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { matchGlob, defaultCaseInsensitive, toPosix } from "./glob.mjs";
 import { listRepoFiles } from "./files.mjs";
 
@@ -94,6 +94,65 @@ export function pathKey(p) {
   return defaultCaseInsensitive() ? s.toLowerCase() : s;
 }
 
+// ---------------------------------------------------------------- natural location (fs calls only, never spawns git)
+
+/** Nearest ancestor (or the directory itself) holding `.git`, or null. */
+export function findRepoRoot(dir) {
+  try {
+    let cur = resolve(dir);
+    for (;;) {
+      if (existsSync(join(cur, ".git"))) return cur;
+      const parent = dirname(cur);
+      if (parent === cur) return null;
+      cur = parent;
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** For a worktree, the main checkout; otherwise repoRoot itself. */
+export function mainRepoRoot(repoRoot) {
+  try {
+    const dotGit = join(repoRoot, ".git");
+    if (!statSync(dotGit).isFile()) return repoRoot;
+    const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, "utf8"));
+    if (!m) return repoRoot;
+    const gitdir = resolve(repoRoot, m[1]);
+    const c = readFileSync(join(gitdir, "commondir"), "utf8").trim();
+    if (!c) return repoRoot;
+    const common = isAbsolute(c) ? c : resolve(gitdir, c);
+    let real;
+    try { real = realpathSync.native(common); } catch { real = resolve(common); }
+    return dirname(real);
+  } catch {
+    return repoRoot;
+  }
+}
+
+/**
+ * A function mapping a path inside the git worktree that holds `from` to the same path in that
+ * worktree's main checkout, the repo's natural location, which the profile's secrets.files globs
+ * are written against. Identity outside a linked worktree. Never throws.
+ * @returns {(p: string) => string}
+ */
+export function naturalMapper(from) {
+  const same = (p) => p;
+  try {
+    const abs = resolve(from);
+    const repoRoot = findRepoRoot(isDir(abs) ? abs : dirname(abs));
+    if (!repoRoot) return same;
+    const main = mainRepoRoot(repoRoot);
+    if (pathKey(resolve(main)) === pathKey(resolve(repoRoot))) return same;
+    return (p) => {
+      const r = relative(repoRoot, p);
+      return r === "" || r.startsWith("..") || isAbsolute(r) ? p : join(main, r);
+    };
+  } catch {
+    return same;
+  }
+}
+
 /** The workspace root a profile names, resolved against the repo that holds the profile. */
 export function workspaceRootOf(profilePath, profile) {
   const ws = typeof profile?.workspaceRoot === "string" && profile.workspaceRoot !== "" ? profile.workspaceRoot : ".";
@@ -101,17 +160,24 @@ export function workspaceRootOf(profilePath, profile) {
 }
 
 /**
- * @returns {import("./profile.mjs").Workspace} see constraints typedefs. Each repo also carries
- * `naturalRoot`, where its profiled path puts it, which secrets.files is matched against even when
- * the repo is checked out elsewhere (--repo, --ref, a base worktree).
+ * @returns {import("./profile.mjs").Workspace} see constraints typedefs. secrets.files is matched
+ * at the profile's natural location: when the profile is read in a linked git worktree of its
+ * repo, the same profile in that repo's main checkout. So `workspaceRoot` is the one the profile
+ * names there, and each repo also carries `naturalRoot`, where its profiled path puts it from
+ * there, which secrets.files is matched against even when the repo is checked out elsewhere
+ * (--repo, --ref, a base worktree, a worktree of the profile's repo). `runtimeWorkspaceRoot` is
+ * the one the profile names where it was read; repo roots are still resolved from there.
  */
 export function openWorkspace(profilePath, profile, opts = {}) {
   const overrides = opts.repoOverrides ?? {};
   const profileRepoRoot = resolve(dirname(profilePath), "..");
-  const workspaceRoot = workspaceRootOf(profilePath, profile);
+  const naturalProfilePath = naturalMapper(profilePath)(resolve(profilePath));
+  const naturalRepoRoot = resolve(dirname(naturalProfilePath), "..");
+  const workspaceRoot = workspaceRootOf(naturalProfilePath, profile);
+  const runtimeWorkspaceRoot = workspaceRootOf(profilePath, profile);
   const repos = (profile.repos ?? []).map((r) => {
-    const naturalRoot = resolve(profileRepoRoot, r.path ?? ".");
-    const root = overrides[r.id] ? resolve(overrides[r.id]) : naturalRoot;
+    const naturalRoot = resolve(naturalRepoRoot, r.path ?? ".");
+    const root = overrides[r.id] ? resolve(overrides[r.id]) : resolve(profileRepoRoot, r.path ?? ".");
     return {
       id: r.id,
       root,
@@ -122,7 +188,7 @@ export function openWorkspace(profilePath, profile, opts = {}) {
       exists: isDir(root),
     };
   });
-  return { profile, profilePath, profileRepoRoot, workspaceRoot, repos };
+  return { profile, profilePath, profileRepoRoot, workspaceRoot, runtimeWorkspaceRoot, repos };
 }
 
 export function parseRef(ref) {

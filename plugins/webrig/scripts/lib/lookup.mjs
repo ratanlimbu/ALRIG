@@ -1,8 +1,8 @@
 // Profile lookup by target path (design section 16). fs calls only, never spawns git, never throws.
 import { existsSync, readFileSync, readdirSync, statSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve, isAbsolute } from "node:path";
-import { parseProfileText, pathKey } from "./profile.mjs";
+import { dirname, join, resolve } from "node:path";
+import { parseProfileText, pathKey, findRepoRoot, mainRepoRoot, naturalMapper } from "./profile.mjs";
 
 const NEGATIVE_TTL_MS = 60 * 1000;
 const PROFILE_REL = join(".claude", "webrig.json");
@@ -26,60 +26,9 @@ function isDir(p) {
 
 const key = (p) => pathKey(resolve(p));
 
-/** Nearest ancestor (or the directory itself) holding `.git`, or null. */
-export function findRepoRoot(dir) {
-  try {
-    let cur = resolve(dir);
-    for (;;) {
-      if (existsSync(join(cur, ".git"))) return cur;
-      const parent = dirname(cur);
-      if (parent === cur) return null;
-      cur = parent;
-    }
-  } catch {
-    return null;
-  }
-}
-
-/** For a worktree, the main checkout; otherwise repoRoot itself. */
-export function mainRepoRoot(repoRoot) {
-  try {
-    const dotGit = join(repoRoot, ".git");
-    if (!statSync(dotGit).isFile()) return repoRoot;
-    const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, "utf8"));
-    if (!m) return repoRoot;
-    const gitdir = resolve(repoRoot, m[1]);
-    const c = readFileSync(join(gitdir, "commondir"), "utf8").trim();
-    if (!c) return repoRoot;
-    const common = real(isAbsolute(c) ? c : resolve(gitdir, c));
-    return dirname(common);
-  } catch {
-    return repoRoot;
-  }
-}
-
-/**
- * A function mapping a path inside the git worktree that holds `from` to the same path in that
- * worktree's main checkout, the repo's natural location, which the profile's secrets.files globs
- * are written against. Identity outside a linked worktree. Never throws.
- * @returns {(p: string) => string}
- */
-export function naturalMapper(from) {
-  const same = (p) => p;
-  try {
-    const abs = resolve(from);
-    const repoRoot = findRepoRoot(isDir(abs) ? abs : dirname(abs));
-    if (!repoRoot) return same;
-    const main = mainRepoRoot(repoRoot);
-    if (key(main) === key(repoRoot)) return same;
-    return (p) => {
-      const r = relative(repoRoot, p);
-      return r === "" || r.startsWith("..") || isAbsolute(r) ? p : join(main, r);
-    };
-  } catch {
-    return same;
-  }
-}
+// findRepoRoot, mainRepoRoot and naturalMapper live in profile.mjs, where openWorkspace uses them
+// (importing this module there would make an import cycle); the guards still import them from here.
+export { findRepoRoot, mainRepoRoot, naturalMapper };
 
 function mtimeOf(p) {
   try { return statSync(p).mtimeMs; } catch { return null; }

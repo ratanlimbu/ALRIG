@@ -343,6 +343,22 @@ test("secrets.files applies in a git worktree of a profiled repo", (t) => {
   assert.equal(guard(tree, ...write(tree, "config/x.json", "{}")).code, 0);
 });
 
+test("secrets.files applies in a worktree of the profile's own repo outside the workspace folder", (t) => {
+  const { root } = profiled(t, { repos: [{ id: "app", path: "." }], workspaceRoot: "..",
+    secrets: { files: ["app/config/prod.json"] } }, { "config/prod.json": "{}" });
+  // workspaceRoot ".." read from the worktree's own profile copy would point at neither location.
+  const trees = [join(root, ".claude", "worktrees", "w1"), join(tempDir("wr-gw-far-", t), "deep", "w2")];
+  for (const tree of trees) {
+    execFileSync("git", ["worktree", "add", "-q", "--detach", tree, "main"], { cwd: root, stdio: "ignore" });
+    t.after(() => { try { execFileSync("git", ["worktree", "remove", "--force", tree], { cwd: root, stdio: "ignore" }); } catch { /* temp */ } });
+  }
+  for (const tree of trees) {
+    assert.equal(guard(tree, ...write(tree, "config/prod.json", "{ \"a\": 1 }")).code, 2, `Write in ${tree}`);
+    assert.equal(guard(tree, ...edit(tree, "config/prod.json", "{}", "{ \"a\": 1 }")).code, 2, `Edit in ${tree}`);
+    assert.equal(guard(tree, ...write(tree, "config/other.json", "{}")).code, 0, `Write of other.json in ${tree}`);
+  }
+});
+
 // ---------------------------------------------------------------- fail-safe (budget: tests/webrig/budget/)
 
 test("fail-safe: WEBRIG_TEST_THROW blocks a.ts through onFailure (exit 1) and .env with exit 2", (t) => {

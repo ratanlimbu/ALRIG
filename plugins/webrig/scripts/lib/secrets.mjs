@@ -80,7 +80,11 @@ export function realPathOf(p) {
   }
 }
 
-/** True when the path, or what it resolves to, is a secret file. Never throws; fails closed. */
+/**
+ * True when the path, or what it resolves to, is a secret file: a shipped default, or one of
+ * `opts.extraGlobs` relative to `opts.workspaceRoot` or, when set, `opts.alsoWorkspaceRoot`.
+ * Never throws; fails closed.
+ */
 export function isSecretPath(absPath, opts) {
   let byDefault = false;
   try { byDefault = isDefaultSecret(String(absPath)); } catch { /* keep false */ }
@@ -92,14 +96,19 @@ export function isSecretPath(absPath, opts) {
       const real = realPathOf(String(absPath));
       if (real && real !== candidates[0]) candidates.push(real);
     } catch { /* cannot be resolved */ }
-    let workspaceReal = null;
-    if (opts.workspaceRoot) {
-      try { workspaceReal = realpathSync.native(opts.workspaceRoot); } catch { /* ignore */ }
-    }
+    const roots = opts.alsoWorkspaceRoot ? [opts.workspaceRoot, opts.alsoWorkspaceRoot] : [opts.workspaceRoot];
+    const anchors = roots.map((root) => {
+      let real = null;
+      if (root) {
+        try { real = realpathSync.native(root); } catch { /* ignore */ }
+      }
+      return { root, real };
+    });
     return candidates.some((c, i) =>
       isDefaultSecret(c) ||
-      isExtraSecret(c, opts.extraGlobs, opts.workspaceRoot) ||
-      (i > 0 && workspaceReal && isExtraSecret(c, opts.extraGlobs, workspaceReal)));
+      anchors.some(({ root, real }) =>
+        isExtraSecret(c, opts.extraGlobs, root) ||
+        (i > 0 && real && isExtraSecret(c, opts.extraGlobs, real))));
   } catch {
     return byDefault;
   }
@@ -155,15 +164,21 @@ export function redact(text) {
 /**
  * The profile's `secrets.files` globs, matched relative to `workspaceRoot`, as the options
  * isSecretPath takes; null when the profile lists none. The one place every consumer (read guard,
- * write guard, scanner) builds them.
- * @param {object} profile @param {string} workspaceRoot
- * @returns {{ extraGlobs: string[], workspaceRoot: string }|null}
+ * write guard, scanner) builds them. `workspaceRoot` is the one the profile names at its natural
+ * location (the main checkout, when the profile is read in a linked git worktree); `runtimeRoot`,
+ * the one it names where it was read, is matched as well when it differs, so a natural location
+ * resolved wrongly never lets through a file that the runtime anchoring stops.
+ * @param {object} profile @param {string} workspaceRoot @param {string} [runtimeRoot]
+ * @returns {{ extraGlobs: string[], workspaceRoot: string, alsoWorkspaceRoot?: string }|null}
  */
-export function secretOptions(profile, workspaceRoot) {
+export function secretOptions(profile, workspaceRoot, runtimeRoot) {
   const files = profile && profile.secrets && Array.isArray(profile.secrets.files)
     ? profile.secrets.files.filter((f) => typeof f === "string" && f !== "")
     : [];
-  return files.length && workspaceRoot ? { extraGlobs: files, workspaceRoot } : null;
+  if (!files.length || !workspaceRoot) return null;
+  return runtimeRoot && resolve(runtimeRoot) !== resolve(workspaceRoot)
+    ? { extraGlobs: files, workspaceRoot, alsoWorkspaceRoot: runtimeRoot }
+    : { extraGlobs: files, workspaceRoot };
 }
 
 /**

@@ -53,7 +53,11 @@ function secretOptions(...targets) {
       if (noticeOnce(profilePath)) pendingNotice = profileNotice(profilePath, profileErrorReason(error));
       return {};
     }
-    return profileSecretOptions(profile, workspaceRootOf(profilePath, profile)) ?? {};
+    const runtimeRoot = workspaceRootOf(profilePath, profile);
+    if (!profileSecretOptions(profile, runtimeRoot)) return {};
+    // Anchored where the profile sits naturally (the main checkout, from a linked worktree) and,
+    // so that a natural location resolved wrongly never fails open, where it was read.
+    return profileSecretOptions(profile, workspaceRootOf(naturalMapper(profilePath)(profilePath), profile), runtimeRoot);
   } catch {
     return {};
   }

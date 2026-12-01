@@ -435,6 +435,23 @@ test("secrets.files applies to a repo's base worktree in diff mode", async (t) =
   }
 });
 
+test("secrets.files applies when the profile is read from a worktree outside the workspace folder", (t) => {
+  const ws = tempDir("wr-sec-", t);
+  const app = join(ws, "app");
+  const profile = { schemaVersion: 1, workspaceRoot: "..", repos: [{ id: "app", path: ".", tiers: ["spa"] }],
+    invariants: [], ci: { format: "json" }, secrets: { files: [`app/${PROD}`] },
+    forbidden: [{ id: "no-dyn", rule: "The browser never calls Dynamics.", pattern: "dynamics[.]com", in: ["spa"] }] };
+  initRepo(app, { ...IGNORE, ".claude/webrig.json": JSON.stringify(profile, null, 2), [PROD]: PROD_TEXT,
+    "src/a.ts": "export const a = 1;\n" });
+  // workspaceRoot ".." read from the worktree's own profile copy points at the workspace folder
+  // only for app-wt, and the repo's own path "." puts it at the worktree, never at app.
+  for (const tree of [join(ws, "app-wt"), join(app, ".claude", "worktrees", "w1"), join(tempDir("wr-sec-far-", t), "deep", "w2")]) {
+    git(app, "worktree", "add", "-q", "--detach", tree, "main");
+    t.after(() => { try { git(app, "worktree", "remove", "--force", tree); } catch { /* removed with the temp directory */ } });
+    assertNoLeak(join(tree, ".claude", "webrig.json"), ["--mode", "audit"]);
+  }
+});
+
 // ---------------------------------------------------------------- repos and workspaceRoot are governed
 
 test("a head that narrows a tier with tierPaths is profile.changed; the base scope still applies", (t) => {

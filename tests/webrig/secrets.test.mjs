@@ -4,7 +4,7 @@ import { rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import {
   DEFAULT_SECRET_GLOBS, SECRET_EXCEPTIONS, SECRET_PATTERNS, INLINE_SECRET_REGEXES,
-  isSecretPath, findSecrets, redact,
+  isSecretPath, findSecrets, redact, secretOptions,
 } from "../../plugins/webrig/scripts/lib/secrets.mjs";
 import { tempDir, writeTree } from "./helpers.mjs";
 
@@ -39,6 +39,19 @@ test("symlink to a secret file is detected", (t) => {
 test("extra globs match relative to the workspace root", () => {
   assert.ok(isSecretPath("/ws/deploy/a.json", { extraGlobs: ["deploy/*.json"], workspaceRoot: "/ws" }));
   assert.ok(!isSecretPath("/ws/other/a.json", { extraGlobs: ["deploy/*.json"], workspaceRoot: "/ws" }));
+});
+
+test("secretOptions anchors at the natural root and also at a differing runtime root", () => {
+  const profile = { secrets: { files: ["app/config/prod.json"] } };
+  assert.deepEqual(secretOptions(profile, "/ws", "/ws"), { extraGlobs: ["app/config/prod.json"], workspaceRoot: "/ws" });
+  assert.deepEqual(secretOptions(profile, "/ws"), { extraGlobs: ["app/config/prod.json"], workspaceRoot: "/ws" });
+  const opts = secretOptions(profile, "/ws", "/ws/app/.claude/worktrees");
+  assert.equal(opts.alsoWorkspaceRoot, "/ws/app/.claude/worktrees");
+  // Either anchoring makes a file secret, so a natural root resolved wrongly never fails open.
+  assert.ok(isSecretPath("/ws/app/config/prod.json", opts));
+  assert.ok(isSecretPath("/ws/app/.claude/worktrees/app/config/prod.json", opts));
+  assert.ok(isSecretPath("/ws/app/config/prod.json", secretOptions(profile, "/elsewhere", "/ws")));
+  assert.ok(!isSecretPath("/ws/app/config/other.json", opts));
 });
 
 test("isSecretPath never throws", () => {

@@ -352,8 +352,12 @@ export function decideWrite(input) {
   const shape = shapeProblem(profile);
   if (shape) return { block: false, notice: noticeFor(profilePath, profileText(profilePath, shape)) };
 
-  // Rule 1 with the profile's secrets.files, at the path and at its natural location.
-  const opts = secretOptions(profile, workspaceRootOf(profilePath, profile));
+  // Rule 1 with the profile's secrets.files, at the path and at its natural location. The globs
+  // are anchored where the profile sits naturally (the main checkout, from a linked worktree) and,
+  // so that a natural location resolved wrongly never fails open, where it was read.
+  const runtimeRoot = workspaceRootOf(profilePath, profile);
+  const opts = secretOptions(profile, runtimeRoot) &&
+    secretOptions(profile, workspaceRootOf(naturalMapper(profilePath)(profilePath), profile), runtimeRoot);
   if (opts && (isSecretPath(abs, opts) || isSecretPath(naturalMapper(abs)(abs), opts))) {
     return { block: true, message: secretFileText(basename(abs)) };
   }
