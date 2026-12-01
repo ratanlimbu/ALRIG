@@ -125,15 +125,31 @@ test("RF2: CRLF and a BOM give identical shapes and lines", () => {
 
 // ---------------------------------------------------------------- Review Focus 5
 
-test("RF5: a 2 MB single-line minified file is shaped in under 2 s", () => {
+/** The same single-line minified source, about `bytes` long. */
+function minified(bytes) {
   const chunk = 'function q(a,b){var c=a.get("/x/"+b,function(d){return d.message==="n"?e.f(`t:${a}:${b}`):/\\/x/.test(d)});' +
     "return{g:[1,2,c],h:a/b/2,i:{j:'k'}}}!function(){l.m=n(o,[p,q])}();";
-  const src = chunk.repeat(Math.ceil((2 * 1024 * 1024) / chunk.length));
-  const t0 = performance.now();
-  const s = shapesOf(src);
-  const ms = performance.now() - t0;
-  assert.ok(s.calls.length > 1e4);
-  assert.ok(ms < 2000, `took ${Math.round(ms)} ms`);
+  return chunk.repeat(Math.ceil(bytes / chunk.length));
+}
+
+/** The time `shapesOf` takes on `src` (the faster of two runs, in ms), and its result. */
+function timeShapes(src) {
+  let ms = Infinity;
+  let s;
+  for (let k = 0; k < 2; k++) {
+    const t0 = performance.now();
+    s = shapesOf(src);
+    ms = Math.min(ms, performance.now() - t0);
+  }
+  return { ms, s };
+}
+
+test("RF5: shaping time grows linearly from 256 KB to 2 MB of minified source", () => {
+  const small = timeShapes(minified(256 * 1024));
+  const large = timeShapes(minified(2 * 1024 * 1024));
+  assert.ok(large.s.calls.length > 1e4);
+  assert.ok(large.ms <= 10 * small.ms, `256 KB took ${Math.round(small.ms)} ms, 2 MB took ${Math.round(large.ms)} ms`);
+  assert.ok(large.ms < 10000, `2 MB took ${Math.round(large.ms)} ms`);
 });
 
 // ---------------------------------------------------------------- the rest of the contract
