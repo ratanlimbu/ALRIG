@@ -34,7 +34,7 @@ function scanState(ws) {
   /** Repo-relative files of a repo that are not secret files. */
   const filesOf = (repo) => {
     if (!fileLists.has(repo.id)) {
-      fileLists.set(repo.id, listRepoFiles(repo.root).filter((rel) => !isSecretRepoFile(repo.root, rel, repo.naturalRoot ?? null, secretOpts)));
+      fileLists.set(repo.id, listRepoFiles(repo.root).filter((rel) => !isSecretRepoFile(repo.root, rel, [repo.naturalRoot, repo.runtimeNaturalRoot], secretOpts)));
     }
     return fileLists.get(repo.id);
   };

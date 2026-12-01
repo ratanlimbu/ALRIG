@@ -165,8 +165,10 @@ export function workspaceRootOf(profilePath, profile) {
  * repo, the same profile in that repo's main checkout. So `workspaceRoot` is the one the profile
  * names there, and each repo also carries `naturalRoot`, where its profiled path puts it from
  * there, which secrets.files is matched against even when the repo is checked out elsewhere
- * (--repo, --ref, a base worktree, a worktree of the profile's repo). `runtimeWorkspaceRoot` is
- * the one the profile names where it was read; repo roots are still resolved from there.
+ * (--repo, --ref, a base worktree, a worktree of the profile's repo). `runtimeWorkspaceRoot` and
+ * each repo's `runtimeNaturalRoot` are the same, resolved where the profile was read; repo roots
+ * are still resolved from there, and secrets.files is matched there too, so a natural location
+ * resolved wrongly (the worktrees of a bare repository) never lets a secret file through.
  */
 export function openWorkspace(profilePath, profile, opts = {}) {
   const overrides = opts.repoOverrides ?? {};
@@ -177,11 +179,13 @@ export function openWorkspace(profilePath, profile, opts = {}) {
   const runtimeWorkspaceRoot = workspaceRootOf(profilePath, profile);
   const repos = (profile.repos ?? []).map((r) => {
     const naturalRoot = resolve(naturalRepoRoot, r.path ?? ".");
-    const root = overrides[r.id] ? resolve(overrides[r.id]) : resolve(profileRepoRoot, r.path ?? ".");
+    const runtimeNaturalRoot = resolve(profileRepoRoot, r.path ?? ".");
+    const root = overrides[r.id] ? resolve(overrides[r.id]) : runtimeNaturalRoot;
     return {
       id: r.id,
       root,
       naturalRoot,
+      runtimeNaturalRoot,
       tiers: Array.isArray(r.tiers) ? r.tiers : [],
       tierPaths: isObj(r.tierPaths) ? r.tierPaths : {},
       readOnly: r.readOnly === true,

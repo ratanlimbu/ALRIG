@@ -164,6 +164,24 @@ test("secrets.files applies in a worktree of the profile's own repo outside the 
   }
 });
 
+test("a shell command naming a secret file inside a worktree is blocked from the main checkout", (t) => {
+  const ws = tempDir("wr-gr-", t);
+  const root = join(ws, "app");
+  initRepo(root, { "src/a.ts": "x", "config/prod.json": "{}", ".claude/webrig.json": JSON.stringify({ schemaVersion: 1,
+    repos: [{ id: "app", path: "." }], secrets: { files: ["app/config/prod.json"] }, workspaceRoot: ".." }) });
+  const trees = [join(root, ".claude", "worktrees", "w1"), join(ws, "app-wt")];
+  for (const tree of trees) {
+    execFileSync("git", ["worktree", "add", "-q", "--detach", tree, "main"], { cwd: root, stdio: "ignore" });
+    t.after(() => { try { execFileSync("git", ["worktree", "remove", "--force", tree], { cwd: root, stdio: "ignore" }); } catch { /* temp */ } });
+  }
+  for (const rel of [".claude/worktrees/w1", "../app-wt"]) {
+    assert.equal(guard(root, "Bash", { command: `cat ${rel}/config/prod.json` }).code, 2, `cat of ${rel}`);
+    assert.equal(guard(root, "PowerShell", { command: `Get-Content ${rel}/config/prod.json` }).code, 2, `Get-Content of ${rel}`);
+    assert.equal(guard(root, "Read", { file_path: join(root, ...rel.split("/"), "config", "prod.json") }).code, 2, `Read of ${rel}`);
+    assert.equal(guard(root, "Bash", { command: `cat ${rel}/src/a.ts` }).code, 0, `cat of a.ts in ${rel}`);
+  }
+});
+
 test("fail-safe: a guard module that throws on load still blocks .env and allows a.ts", (t) => {
   const { root } = repo(t, {}, { [ENV]: "A=" + "1\n" });
   const env = { WEBRIG_TEST_THROW: "1" };

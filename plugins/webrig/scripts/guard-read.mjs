@@ -1,6 +1,6 @@
 // Read guard rules (design section 16): Read, Grep, Bash and PowerShell. Node 22+, no dependencies.
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { findProfile, findRepoRoot, naturalMapper, noticeOnce } from "./lib/lookup.mjs";
 import { loadProfile, profileErrorReason, workspaceRootOf } from "./lib/profile.mjs";
 import { INLINE_SECRET_REGEXES, isSecretPath, secretOptions as profileSecretOptions } from "./lib/secrets.mjs";
@@ -39,8 +39,12 @@ function statOf(p) {
 /** A one-time notice about the governing profile, set by secretOptions for decideRead to return. */
 let pendingNotice = null;
 
-/** Secret options from the profile governing the first target that finds one. Never throws. */
+/**
+ * Secret options from the profile governing the first target that finds one. Never throws: once
+ * the options anchored where the profile was read are built, an error returns those.
+ */
 function secretOptions(...targets) {
+  let runtime = {};
   try {
     let profilePath = null;
     for (const t of targets) {
@@ -54,12 +58,13 @@ function secretOptions(...targets) {
       return {};
     }
     const runtimeRoot = workspaceRootOf(profilePath, profile);
-    if (!profileSecretOptions(profile, runtimeRoot)) return {};
+    runtime = profileSecretOptions(profile, runtimeRoot) ?? {};
+    if (!runtime.extraGlobs) return runtime;
     // Anchored where the profile sits naturally (the main checkout, from a linked worktree) and,
     // so that a natural location resolved wrongly never fails open, where it was read.
     return profileSecretOptions(profile, workspaceRootOf(naturalMapper(profilePath)(profilePath), profile), runtimeRoot);
   } catch {
-    return {};
+    return runtime;
   }
 }
 
@@ -288,10 +293,32 @@ function shellDecision(cwd, ti) {
   for (const seg of segmentsOf(command)) {
     if (!allowlisted(seg, command)) tokens.push(...tokensOf(seg));
   }
+  // With the profile, a path is judged as given, mapped through the session's worktree, and at
+  // its own natural location as Read judges it: a path into a linked worktree maps to that
+  // worktree's main checkout, whichever checkout the session is in. The last step runs only for
+  // a name the profile's globs could match (mapping keeps the name), with one mapper per folder.
+  let could = null;
+  const mappers = new Map();
+  const ownNatural = (abs) => {
+    const st = statOf(abs);
+    const start = st && st.isDirectory() ? abs : dirname(abs);
+    let m = mappers.get(start);
+    if (!m) mappers.set(start, (m = naturalMapper(start)));
+    return m(abs);
+  };
+  const profiledSecret = (abs, opts, natural) => {
+    if (isSecretPath(abs, opts)) return true;
+    const viaCwd = natural(abs);
+    if (viaCwd !== abs && isSecretPath(viaCwd, opts)) return true;
+    could ??= makePrefilter(opts);
+    if (!could(lastSegment(abs))) return false;
+    const own = ownNatural(abs);
+    return own !== abs && own !== viaCwd && isSecretPath(own, opts);
+  };
   const check = (opts, natural) => {
     for (const tok of tokens) {
       const abs = resolve(cwd, tok);
-      if (natural ? isProfiledSecret(abs, opts, natural) : isSecretPath(abs, opts)) {
+      if (natural ? profiledSecret(abs, opts, natural) : isSecretPath(abs, opts)) {
         return { block: true, message: blockedText(lastSegment(tok) || tok) };
       }
     }

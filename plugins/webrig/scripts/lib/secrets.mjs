@@ -183,16 +183,20 @@ export function secretOptions(profile, workspaceRoot, runtimeRoot) {
 
 /**
  * True when a repo file is a secret file wherever the repo is checked out: the shipped defaults on
- * the file itself, and the profile's globs on the file at the repo's natural location (where its
- * profiled path puts it) as well as on the file itself. So a `--repo` copy, a `--ref` worktree or
- * a base worktree in the temp directory keeps the profile's secret files out of every scan.
+ * the file itself, and the profile's globs on the file itself and on the same file at each of the
+ * repo's natural locations (where its profiled path puts it). A match at any place makes it secret.
+ * So a `--repo` copy, a `--ref` worktree or a base worktree in the temp directory keeps the
+ * profile's secret files out of every scan.
  * @param {string} root where the repo is checked out @param {string} rel repo-relative POSIX path
- * @param {string|null} naturalRoot @param {{ extraGlobs: string[], workspaceRoot: string }|null} opts
+ * @param {string|null|Array<string|null|undefined>} naturalRoots
+ * @param {{ extraGlobs: string[], workspaceRoot: string }|null} opts
  */
-export function isSecretRepoFile(root, rel, naturalRoot, opts) {
+export function isSecretRepoFile(root, rel, naturalRoots, opts) {
   const parts = rel.split("/");
   const abs = join(root, ...parts);
   if (isSecretPath(abs)) return true;
   if (!opts || !opts.extraGlobs || !opts.extraGlobs.length) return false;
-  return isSecretPath(abs, opts) || (naturalRoot ? isSecretPath(join(naturalRoot, ...parts), opts) : false);
+  if (isSecretPath(abs, opts)) return true;
+  const others = (Array.isArray(naturalRoots) ? naturalRoots : [naturalRoots]).filter((r) => typeof r === "string" && r !== "");
+  return [...new Set(others)].some((r) => isSecretPath(join(r, ...parts), opts));
 }

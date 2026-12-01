@@ -452,6 +452,27 @@ test("secrets.files applies when the profile is read from a worktree outside the
   }
 });
 
+test("secrets.files applies to a --repo copy when the profile's repo is a worktree of a bare repository", (t) => {
+  const ws = tempDir("wr-sec-", t);
+  const profile = { schemaVersion: 1, workspaceRoot: "..", repos: [{ id: "app", path: ".", tiers: ["spa"] }],
+    invariants: [], ci: { format: "json" }, secrets: { files: [`app/${PROD}`] },
+    forbidden: [{ id: "no-dyn", rule: "The browser never calls Dynamics.", pattern: "dynamics[.]com", in: ["spa"] }] };
+  const seed = join(tempDir("wr-sec-seed-", t), "seed");
+  initRepo(seed, { ...IGNORE, ".claude/webrig.json": JSON.stringify(profile, null, 2), [PROD]: PROD_TEXT,
+    "src/a.ts": "export const a = 1;\n" });
+  // The main checkout git reports for these worktrees is the folder holding app.git, not app.
+  const bare = join(ws, "app.git");
+  git(ws, "clone", "-q", "--bare", seed, bare);
+  const app = join(ws, "app");
+  const app2 = join(ws, "app2");
+  git(bare, "worktree", "add", "-q", app, "main");
+  git(bare, "worktree", "add", "-q", "--detach", app2, "main");
+  t.after(() => { for (const tree of [app2, app]) { try { git(bare, "worktree", "remove", "--force", tree); } catch { /* temp */ } } });
+  const profilePath = join(app, ".claude", "webrig.json");
+  assertNoLeak(profilePath, ["--mode", "audit", "--repo", `app=${app2}`]);
+  assertNoLeak(profilePath, ["--repo", `app=${app2}`]);
+});
+
 // ---------------------------------------------------------------- repos and workspaceRoot are governed
 
 test("a head that narrows a tier with tierPaths is profile.changed; the base scope still applies", (t) => {

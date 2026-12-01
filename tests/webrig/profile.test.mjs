@@ -105,6 +105,7 @@ test("openWorkspace from a linked worktree anchors secrets at the main checkout;
   assert.equal(w.profileRepoRoot, tree);
   assert.equal(w.repos.find((r) => r.id === "app").root, tree);
   assert.equal(w.repos.find((r) => r.id === "app").naturalRoot, join(mainWs, "app"));
+  assert.equal(w.repos.find((r) => r.id === "app").runtimeNaturalRoot, tree);
   assert.equal(w.repos.find((r) => r.id === "web").root, join(app, ".claude", "worktrees", "web"));
   assert.equal(w.repos.find((r) => r.id === "web").naturalRoot, join(mainWs, "web"));
   // From the main checkout itself nothing differs.
