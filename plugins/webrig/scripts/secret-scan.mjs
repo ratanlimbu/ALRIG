@@ -1,6 +1,6 @@
 // Redacted gitleaks wrapper. Reads only RuleID, StartLine and File from the report. Node 22+.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,13 @@ import { listRepoFiles } from "./lib/files.mjs";
 import { pathKey } from "./lib/profile.mjs";
 
 const CONFIG = fileURLToPath(new URL("../config/gitleaks-web.toml", import.meta.url));
+const VERSION_TIMEOUT_MS = 20 * 1000;
+
+/** The repository's own .gitleaks.toml when it has one at its root (the project wins), else the shipped one. */
+function configFor(root) {
+  const own = join(root, ".gitleaks.toml");
+  return existsSync(own) ? own : CONFIG;
+}
 
 const unverified = (repo, reason) =>
   ({ id: "secrets.scan", status: "UNVERIFIED", reason, repo, file: null, line: null, evidence: null });
@@ -36,17 +43,22 @@ function relFile(root, file) {
 
 /**
  * @param {import("./lib/profile.mjs").Workspace} ws
- * @param {{ gitleaks?: string[] }} [opts] test hook: command and leading args replacing `gitleaks`
+ * @param {{ gitleaks?: string[], versionTimeoutMs?: number }} [opts] test hooks: command and leading
+ *   args replacing `gitleaks`, and the time the version probe may take
  * @returns {import("./lib/profile.mjs").Result[]}
  */
 export function runSecretScan(ws, opts = {}) {
   const [cmd, ...lead] = opts.gitleaks ?? ["gitleaks"];
-  const probe = spawnSync(cmd, [...lead, "version"], { encoding: "utf8", timeout: 20 * 1000 });
+  const versionTimeoutMs = opts.versionTimeoutMs ?? VERSION_TIMEOUT_MS;
+  const probe = spawnSync(cmd, [...lead, "version"], { encoding: "utf8", timeout: versionTimeoutMs });
   if (probe.error?.code === "ENOENT") {
     return [unverified(null, "gitleaks is not installed, so the secret scan did not run.")];
   }
+  if (probe.error?.code === "ETIMEDOUT") {
+    return [unverified(null, `gitleaks did not answer its version check within ${versionTimeoutMs / 1000} seconds, so the secret scan did not run; check the gitleaks installation.`)];
+  }
   if (probe.error || probe.status !== 0) {
-    return [unverified(null, "gitleaks did not run correctly, so the secret scan did not run. Check the gitleaks installation.")];
+    return [unverified(null, "gitleaks did not run correctly, so the secret scan did not run; check the gitleaks installation.")];
   }
   const results = [];
   for (const repo of ws.repos) {
@@ -54,7 +66,7 @@ export function runSecretScan(ws, opts = {}) {
     const dir = mkdtempSync(join(tmpdir(), "webrig-gl-"));
     try {
       const report = join(dir, "report.json");
-      const r = spawnSync(cmd, [...lead, "dir", repo.root, "--config", CONFIG, "--redact", "--no-banner",
+      const r = spawnSync(cmd, [...lead, "dir", repo.root, "--config", configFor(repo.root), "--redact", "--no-banner",
         "--report-format", "json", "--report-path", report], { encoding: "utf8", timeout: 5 * 60 * 1000, maxBuffer: 16 * 1024 * 1024 });
       if (r.error || (r.status !== 0 && r.status !== 1)) {
         results.push(failed(repo.id));
@@ -76,7 +88,7 @@ export function runSecretScan(ws, opts = {}) {
         if (!listed.has(pathKey(file))) continue;
         const rule = f?.RuleID ? String(f.RuleID) : "unknown-rule";
         results.push({ id: "secrets.scan", status: "FAIL",
-          reason: `Possible secret (${rule}) in ${file}. Remove it and rotate the value.`,
+          reason: `Possible secret (${rule}) in ${file}; remove it and rotate the value.`,
           repo: repo.id, file, line: Number(f?.StartLine) || null, evidence: rule });
       }
     } catch {

@@ -1,6 +1,7 @@
 # gitleaks configuration shipped with WEBRIG: gitleaks' own default rules, plus the secret
-# shapes WEBRIG redacts from evidence. The secret scan always passes this file with --config,
-# so it is used in every repository: a .gitleaks.toml the repository has of its own is not read.
+# shapes WEBRIG redacts from evidence. The secret scan passes it with --config for a repository
+# that has no .gitleaks.toml at its root; a repository that has one is scanned with its own
+# instead, so a project's own configuration always wins.
 #
 # These mirror SECRET_PATTERNS in scripts/lib/secrets.mjs. Change one, change the other.
 # No project-specific values belong here.

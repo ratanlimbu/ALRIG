@@ -120,3 +120,33 @@ test("a git-ignored file is not reported; a tracked one is", { skip: !HAS_GITLEA
   assert.ok(!files.includes("local" + env), JSON.stringify(res));
   assert.ok(!files.includes("dist/bundle.js"), JSON.stringify(res));
 });
+
+// A project rule the shipped configuration does not have; the value is built by concatenation.
+const PROJECT_TOML = [
+  "title = \"Contoso rules\"",
+  "[[rules]]",
+  "id = \"contoso-token\"",
+  "description = \"Contoso service token\"",
+  "regex = \"CONTOSO-[0-9]{8}\"",
+  "keywords = [\"contoso-\"]",
+  "",
+].join("\n");
+const CONTOSO = "CONTOSO-" + "12345678";
+
+test("a repository's own .gitleaks.toml is used instead of the shipped one", { skip: !HAS_GITLEAKS && "gitleaks is not installed" }, (t) => {
+  const plain = workspace(t, { "src/a.txt": "token " + CONTOSO + "\n" });
+  assert.deepEqual(runSecretScan(plain).filter((r) => r.status === "FAIL"), []);
+  const own = workspace(t, { ".gitleaks.toml": PROJECT_TOML, "src/a.txt": "token " + CONTOSO + "\n" });
+  const res = runSecretScan(own);
+  assert.deepEqual(res.filter((r) => r.status === "FAIL").map((r) => [r.file, r.evidence]), [["src/a.txt", "contoso-token"]]);
+  assert.ok(!JSON.stringify(res).includes("12345678"));
+});
+
+test("a version probe that times out says so in one sentence", (t) => {
+  const ws = workspace(t, { "a.txt": "x\n" });
+  const file = join(tempDir("wr-stub-", t), "slow.mjs");
+  writeFileSync(file, "setTimeout(() => process.exit(0), 5000);\n");
+  const res = runSecretScan(ws, { gitleaks: [process.execPath, file], versionTimeoutMs: 300 });
+  assert.deepEqual(res.map((r) => [r.status, r.reason]),
+    [["UNVERIFIED", "gitleaks did not answer its version check within 0.3 seconds, so the secret scan did not run; check the gitleaks installation."]]);
+});
