@@ -12,6 +12,13 @@
       "source": "./plugins/alrig",
       "category": "development",
       "homepage": "https://github.com/ratanlimbu/alrig"
+    },
+    {
+      "name": "webrig",
+      "description": "Profile, guards and static checks for the web, API and integration tiers of a Business Central-backed product.",
+      "source": "./plugins/webrig",
+      "category": "development",
+      "homepage": "https://github.com/ratanlimbu/alrig"
     }
   ]
 }

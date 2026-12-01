@@ -213,8 +213,135 @@ calls. Nothing is switched off by this. Every category is still looked for, stil
 still reported in full; `policy` decides only what stops. Tightening it is one line of JSON,
 and `/alrig:scan` never loosens it back.
 
+## WEBRIG
+
+This marketplace also ships **WEBRIG** (`plugins/webrig`, version 0.1.0): a profile, guards and
+static checks for the web, API and integration tiers of a Business Central-backed product. It is
+a separate plugin from ALRIG, with its own profile, and a dependency-free Node 22 toolkit.
+
+```
+/plugin install webrig --marketplace ratanlimbu/alrig
+```
+
+| Command | What it does |
+|---|---|
+| `/webrig:scan` | Detect repos, tiers, stack and commands; ask for invariants, forbidden patterns, planned paths and hotspots; write `.claude/webrig.json` on your yes. Prints the `permissions.deny` and sandbox settings to add; writes none of them. |
+| `/webrig:check [range] [--ci]` | The static checks over a diff: new failures first, then what is unverified. With `--ci` it prints the runner's output and exit code unchanged. Never writes. |
+| `/webrig:audit` | Every static finding in the workspace, grouped by id, as a baseline. Never writes, never adds to `accepted`. |
+
+The judged parts, the S1 to S9 lenses and `review` arrive in v0.2. A clean v0.1 result is a clean
+static result, not a full review.
+
+### What it guarantees
+
+- One file of configuration, `.claude/webrig.json`. It never creates a layout, moves or renames
+  anything, or edits `CLAUDE.md`, `README`, `package.json`, `tsconfig.json`, architecture
+  documents or infrastructure files.
+- It never reads values from secret files: `.env*` except `.env.example`, `*.PublishSettings`,
+  `*.pfx`, `*.p12`, `*.pem`, `*.key`, `local.settings.json`, `appsettings.*.json` and `.npmrc`,
+  plus the profile's `secrets.files`. A read guard covers `Read` and `Grep` in every output mode.
+  The read guard does this in every workspace, profiled or not. In a profiled workspace a write
+  guard blocks edits that add secrets, write a secret file, add a forbidden pattern or add the
+  direct form of an invariant; outside one it applies no rule. A profile problem never blocks an
+  edit: an unusable rule is skipped and the guard says so once, and the secret rules still apply.
+- What it cannot determine is `null`, and the check that needs it says `UNVERIFIED`, never `PASS`.
+- On a diff, only findings the diff introduces fail. Existing ones appear in `audit`.
+- Uninstalling is deleting `.claude/webrig.json` and, if you added it, the CI step.
+
+### What it does not guarantee
+
+- **MCP tools are not guarded.** The hooks match `Read`, `Grep`, `Bash`, `PowerShell`, `Edit`,
+  `Write` and `NotebookEdit`. A tool an MCP server provides can still read a secret file.
+- **Shell guarding is best effort.** The read guard recognises the common ways a shell command
+  names a secret file. A program that reads one by another route is not stopped. Only the Claude
+  Code sandbox holds against any program.
+- **Node must be on the `PATH` that hooks see.** The guards are `node` scripts. Without Node 22 or
+  later they do not run; `/webrig:scan` checks this and says so.
+- **The sandbox does not run on native Windows.** Claude Code runs shell commands there
+  unsandboxed, so shell reads of secret files are guarded on a best-effort basis only. WSL2 gives
+  the sandbox. WEBRIG works the same on every platform and leaves the choice to you.
+- A write made through a shell command is not seen by the write guard. The static runner and
+  `/webrig:check` catch it afterwards.
+
+For the stronger setup, add the lines `/webrig:scan` prints to your Claude settings: a
+`permissions.deny` rule `"Read(**/<glob>)"` per secret glob, and
+`"sandbox": { "enabled": true, "allowUnsandboxedCommands": false }`.
+
+### Requirements
+
+- **Claude Code 2.1.295 or later.** The write guard uses the hook setting `onFailure`, which
+  earlier versions do not support.
+- **Node 22 or later** on the `PATH`. No npm package is installed and no script uses the network.
+- **gitleaks** is optional. With it the runner scans for secrets and prints rule, file and line
+  only. Without it the secret scan reports `secrets.scan` as `UNVERIFIED`.
+
+### CI
+
+The static runner needs no Claude, no network and no tokens. Three things matter in a pipeline:
+
+1. **Check out the project with full history** (`fetch-depth: 0`, `fetchDepth: 0`), and every
+   sibling repo too. The runner finds each repo's merge-base with its default branch. In a
+   shallow clone of the profile's repo it reports `runner.no-base` and exits `1`; a shallow
+   sibling has nothing to compare with, so its failures are reported `UNVERIFIED` instead.
+   `actions/checkout` does not set `origin/HEAD`, so for a repo whose default branch is neither
+   `main` nor `master`, pass its base with `--base <id>=<sha>`.
+2. **Install the project's dependencies first** (`npm ci`). The runner reads the TypeScript
+   compiler from the project's own `node_modules`, and installs nothing itself.
+3. **Run the runner from a pinned tag** of this repository. The `--depth 1` clone below is of
+   the plugin repository, not of your project.
+
+The tag `webrig-v0.1.0` in the examples below is created with the 0.1.0 release; pin whichever released webrig tag you use.
+
+The runner exits `0` for no new failure, `1` for a new failure and `2` when it could not run.
+In `diff` mode it uses the base profile's `invariants`, `forbidden`, `accepted`, `ci`, `secrets`,
+`repos` and `workspaceRoot`, so a profile change that loosens a rule or narrows its scope fails
+as `profile.changed`.
+
+GitHub Actions:
+
+```yaml
+jobs:
+  webrig:
+    runs-on: ubuntu-latest
+    permissions: { contents: read, security-events: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - name: Fetch WEBRIG at a pinned tag (the plugin repository, not this project)
+        run: git clone --depth 1 --branch webrig-v0.1.0 https://github.com/ratanlimbu/alrig "$RUNNER_TEMP/webrig"
+      - name: Run the static runner
+        run: node "$RUNNER_TEMP/webrig/plugins/webrig/scripts/static-runner.mjs" --profile .claude/webrig.json --mode diff --format sarif --out webrig.sarif
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with: { sarif_file: webrig.sarif }
+```
+
+Azure DevOps:
+
+```yaml
+steps:
+  - checkout: self
+    fetchDepth: 0
+  - task: NodeTool@0
+    inputs: { versionSpec: '22.x' }
+  - script: npm ci
+  - script: git clone --depth 1 --branch webrig-v0.1.0 https://github.com/ratanlimbu/alrig "$(Agent.TempDirectory)/webrig"
+    displayName: Fetch WEBRIG at a pinned tag (the plugin repository, not this project)
+  - script: node "$(Agent.TempDirectory)/webrig/plugins/webrig/scripts/static-runner.mjs" --profile .claude/webrig.json --mode diff --format json --out webrig.json
+    displayName: Run the static runner
+```
+
+A multi-repo workspace needs each sibling checked out, with full history, at its profiled
+path, or passed with `--repo <id>=<path>`; a missing sibling gives `UNVERIFIED`, not a failure. The profile is
+described in [`docs/webrig/PROFILE.md`](docs/webrig/PROFILE.md) and the design in
+[`docs/webrig/DESIGN.md`](docs/webrig/DESIGN.md).
+
 ## Documentation
 
+- [`docs/webrig/DESIGN.md`](docs/webrig/DESIGN.md) and [`docs/webrig/PROFILE.md`](docs/webrig/PROFILE.md) — WEBRIG's design and profile reference.
 - [`docs/DESIGN.md`](docs/DESIGN.md) — the full design, and why each decision went the way it did.
 - [`docs/PROFILE.md`](docs/PROFILE.md) — every profile field, its shape and its consequences.
 

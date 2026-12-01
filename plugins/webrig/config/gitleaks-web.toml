@@ -1,0 +1,48 @@
+# gitleaks configuration shipped with WEBRIG: gitleaks' own default rules, plus the secret
+# shapes WEBRIG redacts from evidence. The secret scan passes it with --config for a repository
+# that has no .gitleaks.toml at its root; a repository that has one is scanned with its own
+# instead, so a project's own configuration always wins.
+#
+# These mirror SECRET_PATTERNS in scripts/lib/secrets.mjs. Change one, change the other.
+# No project-specific values belong here.
+
+title = "webrig: gitleaks defaults plus WEBRIG secret patterns"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "entra-client-secret"
+description = "Microsoft Entra client secret value"
+regex = '''[A-Za-z0-9_~.]{3}\dQ~[A-Za-z0-9_~.\-]{31,34}'''
+keywords = ["q~"]
+
+[[rules]]
+id = "connection-string-key"
+description = "Key or password in a connection string"
+regex = '''(?i)(?:AccountKey|SharedAccessKey|Password|Pwd)=[^;\x27\x22\s]{8,}'''
+keywords = ["accountkey", "sharedaccesskey", "password", "pwd"]
+
+[[rules]]
+id = "bearer-jwt"
+description = "JSON web token"
+regex = '''eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'''
+keywords = ["eyj"]
+
+[[rules]]
+id = "private-key"
+description = "Private key header"
+regex = '''-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----'''
+keywords = ["-----begin"]
+
+[[rules]]
+id = "pem-block"
+description = "PEM block header"
+regex = '''-----BEGIN [A-Z ]+-----'''
+keywords = ["-----begin"]
+
+[[rules]]
+id = "publish-profile-password"
+description = "Publish profile password"
+regex = '''userPWD="[^"]+"'''
+keywords = ["userpwd"]

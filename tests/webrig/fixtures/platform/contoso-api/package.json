@@ -1,0 +1,14 @@
+{
+  "name": "contoso-api",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "check": "node checks/run.mjs",
+    "build": "tsc -p .",
+    "start": "node dist/server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.0",
+    "node-cron": "^3.0.3"
+  }
+}

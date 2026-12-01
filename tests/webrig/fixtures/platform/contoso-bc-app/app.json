@@ -1,0 +1,7 @@
+{
+  "id": "00000000-0000-0000-0000-000000000001",
+  "name": "Contoso Core",
+  "publisher": "Contoso",
+  "version": "1.0.0.0",
+  "idRanges": [{ "from": 50100, "to": 50149 }]
+}

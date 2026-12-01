@@ -1,0 +1,16 @@
+{
+  "name": "contoso-web",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src",
+    "verify": "npm run typecheck && npm run lint"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "webpack": "^5.95.0"
+  }
+}

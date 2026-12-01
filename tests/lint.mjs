@@ -271,6 +271,8 @@ const ID_LIKE = /\b\d{5,8}\b/g;
 
 for (const file of textFiles) {
   const relPath = rel(file);
+  // Planning artifacts (plans, SDD working files) quote figures and SHAs; they are not examples.
+  if (/^(\.superpowers|docs\/superpowers)\//.test(relPath)) continue;
   const shipped = relPath.startsWith("plugins/");
   const raw = readFileSync(file, "utf8");
   const text = raw.replace(GUID, "");
