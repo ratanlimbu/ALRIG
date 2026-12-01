@@ -357,3 +357,76 @@ test("--out writes the report to a file", (t) => {
   assert.equal(out.mode, "diff");
 });
 
+
+// ---------------------------------------------------------------- secrets.files wherever a repo is checked out
+
+// A value built by concatenation that neither redact() nor the forbidden pattern hides.
+const LEAK = "VALUE" + "-LEAK-" + "q7w8e9";
+const PROD = "config/prod.json";
+const PROD_TEXT = "{ \"url\": \"https://x.dynamics.com\", \"token\": \"" + LEAK + "\" }\n";
+
+/** api (profile repo) and web (spa tier) under one workspace; web/config/prod.json is a profiled secret file. */
+function secretProject(t) {
+  const ws = tempDir("wr-sec-", t);
+  const api = join(ws, "api");
+  const profile = { schemaVersion: 1, workspaceRoot: "..",
+    repos: [{ id: "api", path: ".", tiers: ["api"] }, { id: "web", path: "../web", tiers: ["spa"] }],
+    invariants: [], ci: { format: "json" }, secrets: { files: [`web/${PROD}`] },
+    forbidden: [{ id: "no-dyn", rule: "The browser never calls Dynamics.", pattern: "dynamics[.]com", in: ["spa"] }] };
+  initRepo(api, { ...IGNORE, ".claude/webrig.json": JSON.stringify(profile, null, 2), "src/a.ts": "export const a = 1;\n" });
+  git(api, "checkout", "-q", "-b", "feature");
+  return { ws, api, profile, profilePath: join(api, ".claude", "webrig.json") };
+}
+
+/** Runs the runner in both formats and checks the value never appears and prod.json is never scanned. */
+function assertNoLeak(profilePath, args) {
+  for (const format of ["json", "sarif"]) {
+    const r = runNode(RUNNER, ["--profile", profilePath, "--format", format, ...args]);
+    assert.notEqual(r.code, 2, r.stderr);
+    assert.ok(!r.stdout.includes(LEAK), `${format} output holds the secret value`);
+    assert.ok(!r.stderr.includes(LEAK), `${format} stderr holds the secret value`);
+    const out = JSON.parse(r.stdout);
+    const hits = format === "json"
+      ? out.results.filter((x) => x.id === "forbidden.no-dyn" && x.file === PROD)
+      : out.runs[0].results.filter((x) => x.ruleId === "forbidden.no-dyn");
+    assert.deepEqual(hits, [], `${format}: the secret file was scanned`);
+  }
+}
+
+test("secrets.files applies to a sibling passed with --repo", (t) => {
+  const p = secretProject(t);
+  const copy = join(p.ws, "elsewhere", "web");
+  initRepo(copy, { ...IGNORE, [PROD]: PROD_TEXT, "src/app.ts": "export const app = 1;\n" });
+  assertNoLeak(p.profilePath, ["--mode", "audit", "--repo", `web=${copy}`]);
+  assertNoLeak(p.profilePath, ["--repo", `web=${copy}`]);
+});
+
+test("secrets.files applies to a sibling checked out with --ref", (t) => {
+  const p = secretProject(t);
+  const web = join(p.ws, "web");
+  initRepo(web, { ...IGNORE, "src/app.ts": "export const app = 1;\n" });
+  git(web, "checkout", "-q", "-b", "paired");
+  writeTree(web, { [PROD]: PROD_TEXT });
+  commitAll(web, "paired change");
+  git(web, "checkout", "-q", "main");
+  assertNoLeak(p.profilePath, ["--ref", "web=paired"]);
+});
+
+test("secrets.files applies to a repo's base worktree in diff mode", async (t) => {
+  const { collect } = await import(pathToFileURL(RUNNER).href);
+  const { openWorkspace } = await import(pathToFileURL(join(PLUGIN, "scripts", "lib", "profile.mjs")).href);
+  const { toJson, toSarif } = await import(pathToFileURL(join(PLUGIN, "scripts", "lib", "output.mjs")).href);
+  const p = secretProject(t);
+  const web = join(p.ws, "web");
+  initRepo(web, { ...IGNORE, [PROD]: PROD_TEXT, "src/app.ts": "export const app = 1;\n" });
+  // The runner checks each base out as a detached worktree in the temp directory.
+  const tree = join(tempDir("wr-base-", t), "web-base");
+  git(web, "worktree", "add", "-q", "--detach", tree, "main");
+  t.after(() => { try { git(web, "worktree", "remove", "--force", tree); } catch { /* removed with the temp directory */ } });
+  const baseWs = openWorkspace(p.profilePath, p.profile, { repoOverrides: { web: tree } });
+  const results = collect(baseWs, p.profile).filter((x) => x.id !== "secrets.scan");
+  assert.deepEqual(results.filter((x) => x.id === "forbidden.no-dyn" && x.file === PROD), []);
+  for (const text of [toJson({ mode: "diff", bases: {}, results }), toSarif({ results, profileRel: ".claude/webrig.json" })]) {
+    assert.ok(!text.includes(LEAK));
+  }
+});

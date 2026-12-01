@@ -5,10 +5,9 @@
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { parseRef, isPlanned, validateRules } from "./lib/profile.mjs";
+import { parseRef, isPlanned, validateRules, refCovers, pathKey } from "./lib/profile.mjs";
 import { listRepoFiles, isSourceFile, readText } from "./lib/files.mjs";
-import { isSecretPath, redact } from "./lib/secrets.mjs";
-import { matchGlob, defaultCaseInsensitive } from "./lib/glob.mjs";
+import { isSecretRepoFile, secretOptions, redact } from "./lib/secrets.mjs";
 import { buildImportGraph, findChain, loadTypeScript, isRelativeSpecifier, probeModule } from "./lib/imports.mjs";
 
 /** @typedef {import("./lib/profile.mjs").Workspace} Workspace */
@@ -17,8 +16,6 @@ const COMMAND_TIMEOUT_MINUTES = 10;
 const COMMAND_TIMEOUT_MS = COMMAND_TIMEOUT_MINUTES * 60 * 1000;
 const MAX_REASON = 200;
 const MAX_EVIDENCE = 300;
-const ci = defaultCaseInsensitive();
-const pathKey = (p) => (ci ? p.toLowerCase() : p);
 const isStr = (v) => typeof v === "string" && v !== "";
 
 function result(id, status, reason, at = {}) {
@@ -28,26 +25,16 @@ function result(id, status, reason, at = {}) {
 const withSource = (inv) => (isStr(inv.source) ? `${inv.id} (${inv.source})` : inv.id);
 const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
-/** Glob match, or the glob names a file or directory the path is, or is under (as profile refs do). */
-function globCovers(glob, rel) {
-  const g = glob.replace(/^\.\//, "").replace(/\/+$/, "");
-  if (g === "" || g === ".") return true;
-  if (matchGlob(g, rel, { caseInsensitive: ci })) return true;
-  const a = ci ? g.toLowerCase() : g;
-  const b = ci ? rel.toLowerCase() : rel;
-  return b === a || b.startsWith(a + "/");
-}
-
 /** Per-run state: each repo's files, secret filter and, on first need, one shared import graph. */
 function scanState(ws) {
   const repos = ws.repos.filter((r) => r.exists);
-  const secretFiles = Array.isArray(ws.profile.secrets?.files) ? ws.profile.secrets.files.filter(isStr) : [];
-  const secretOpts = { extraGlobs: secretFiles, workspaceRoot: ws.workspaceRoot };
+  // secrets.files is matched at each repo's natural location, wherever the repo is checked out.
+  const secretOpts = secretOptions(ws.profile, ws.workspaceRoot);
   const fileLists = new Map();
   /** Repo-relative files of a repo that are not secret files. */
   const filesOf = (repo) => {
     if (!fileLists.has(repo.id)) {
-      fileLists.set(repo.id, listRepoFiles(repo.root).filter((rel) => !isSecretPath(join(repo.root, ...rel.split("/")), secretOpts)));
+      fileLists.set(repo.id, listRepoFiles(repo.root).filter((rel) => !isSecretRepoFile(repo.root, rel, repo.naturalRoot ?? null, secretOpts)));
     }
     return fileLists.get(repo.id);
   };
@@ -60,7 +47,7 @@ function scanState(ws) {
     const repo = repos.find((r) => r.id === p.repoId) ?? null;
     if (!repo) return { ...p, repo: null, files: [] };
     const all = filesOf(repo);
-    let files = all.filter((f) => globCovers(p.glob, f));
+    let files = all.filter((f) => refCovers(p.glob, f));
     if (!files.length) {
       // A module named without its extension: probe as an import would.
       const have = new Set(all.map((f) => pathKey(absOf(repo, f))));
@@ -83,7 +70,7 @@ function scanState(ws) {
       for (const repo of repos) {
         if (!repo.tiers.includes(entry)) continue;
         const sub = repo.tierPaths[entry];
-        for (const f of filesOf(repo)) if (!isStr(sub) || globCovers(sub, f)) out.get(repo.id).add(f);
+        for (const f of filesOf(repo)) if (!isStr(sub) || refCovers(sub, f)) out.get(repo.id).add(f);
       }
     }
     return out;

@@ -1,9 +1,9 @@
 // Read guard rules (design section 16): Read, Grep, Bash and PowerShell. Node 22+, no dependencies.
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { findProfile, findRepoRoot } from "./lib/lookup.mjs";
-import { loadProfile } from "./lib/profile.mjs";
-import { INLINE_SECRET_REGEXES, isSecretPath } from "./lib/secrets.mjs";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { findProfile, findRepoRoot, naturalMapper } from "./lib/lookup.mjs";
+import { loadProfile, workspaceRootOf } from "./lib/profile.mjs";
+import { INLINE_SECRET_REGEXES, isSecretPath, secretOptions as profileSecretOptions } from "./lib/secrets.mjs";
 import { matchGlob, toPosix } from "./lib/glob.mjs";
 // files.mjs loads child_process on first use only, so Read and shell calls never pay for it.
 import { listGitlinks, listRepoFiles } from "./lib/files.mjs";
@@ -45,16 +45,21 @@ function secretOptions(...targets) {
     if (!profilePath) return {};
     const { profile } = loadProfile(profilePath);
     if (!profile) return {};
-    const files = profile.secrets && Array.isArray(profile.secrets.files)
-      ? profile.secrets.files.filter(nonEmpty)
-      : [];
-    if (!files.length) return {};
-    const profileRepoRoot = resolve(dirname(profilePath), "..");
-    const ws = typeof profile.workspaceRoot === "string" ? profile.workspaceRoot : ".";
-    return { extraGlobs: files, workspaceRoot: resolve(profileRepoRoot, ws) };
+    return profileSecretOptions(profile, workspaceRootOf(profilePath, profile)) ?? {};
   } catch {
     return {};
   }
+}
+
+/**
+ * isSecretPath with the profile's globs also matched at the path's natural location: a file in a
+ * linked git worktree is judged as the same file in its main checkout.
+ */
+function isProfiledSecret(abs, opts, natural) {
+  if (isSecretPath(abs, opts)) return true;
+  if (!opts.extraGlobs) return false;
+  const n = natural(abs);
+  return n !== abs && isSecretPath(n, opts);
 }
 
 /** Cheap over-approximation: could this basename be secret under the defaults or the extra globs? */
@@ -76,7 +81,7 @@ function readDecision(cwd, ti) {
   if (isSecretPath(abs)) return hit;
   // The target's profile, or the session's (cwd) profile for a file outside every profiled repo.
   const opts = secretOptions(abs, cwd);
-  return opts.extraGlobs && isSecretPath(abs, opts) ? hit : { block: false };
+  return opts.extraGlobs && isProfiledSecret(abs, opts, naturalMapper(abs)) ? hit : { block: false };
 }
 
 // ---------------------------------------------------------------- Grep
@@ -141,6 +146,7 @@ function grepCandidates(root) {
 function grepDecision(cwd, ti) {
   const root = real(resolve(cwd, nonEmpty(ti.path) ? ti.path : "."));
   const opts = secretOptions(root);
+  const natural = opts.extraGlobs ? naturalMapper(root) : (p) => p;
   const glob = nonEmpty(ti.glob) ? ti.glob : null;
   // ripgrep reads `!pattern` as "everything except pattern".
   const negated = glob !== null && glob.startsWith("!");
@@ -152,13 +158,13 @@ function grepDecision(cwd, ti) {
   };
 
   // A glob that itself names a secret file.
-  if (glob && !negated && (inlineMatch(lastSegment(glob)) || isSecretPath(resolve(root, glob), opts))) {
+  if (glob && !negated && (inlineMatch(lastSegment(glob)) || isProfiledSecret(resolve(root, glob), opts, natural))) {
     return { block: true, message: searchText(glob) };
   }
 
   const st = statOf(root);
   if (!st || !st.isDirectory()) {
-    return isSecretPath(root, opts) ? { block: true, message: searchText(relCwd(root)) } : { block: false };
+    return isProfiledSecret(root, opts, natural) ? { block: true, message: searchText(relCwd(root)) } : { block: false };
   }
 
   const files = grepCandidates(root);
@@ -173,7 +179,7 @@ function grepDecision(cwd, ti) {
     const name = lastSegment(f);
     if (!selected(f, name) || !could(name)) continue;
     const abs = resolve(root, f);
-    if (isSecretPath(abs, opts)) return { block: true, message: searchText(relCwd(abs)) };
+    if (isProfiledSecret(abs, opts, natural)) return { block: true, message: searchText(relCwd(abs)) };
   }
   return { block: false };
 }
@@ -265,17 +271,20 @@ function shellDecision(cwd, ti) {
   for (const seg of segmentsOf(command)) {
     if (!allowlisted(seg, command)) tokens.push(...tokensOf(seg));
   }
-  const check = (opts) => {
+  const check = (opts, natural) => {
     for (const tok of tokens) {
-      if (isSecretPath(resolve(cwd, tok), opts)) return { block: true, message: blockedText(lastSegment(tok) || tok) };
+      const abs = resolve(cwd, tok);
+      if (natural ? isProfiledSecret(abs, opts, natural) : isSecretPath(abs, opts)) {
+        return { block: true, message: blockedText(lastSegment(tok) || tok) };
+      }
     }
     return null;
   };
   // Shipped defaults first; the profile is loaded only when they allow.
-  const byDefault = check(undefined);
+  const byDefault = check(undefined, null);
   if (byDefault) return byDefault;
   const opts = secretOptions(cwd);
-  return (opts.extraGlobs && check(opts)) || { block: false };
+  return (opts.extraGlobs && check(opts, naturalMapper(cwd))) || { block: false };
 }
 
 // ---------------------------------------------------------------- Entry

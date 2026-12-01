@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { execFileSync } from "node:child_process";
 import { tempDir, writeTree, initRepo, commitAll, runNode, PLUGIN } from "./helpers.mjs";
 import { decideRead } from "../../plugins/webrig/scripts/guard-read.mjs";
 
@@ -125,6 +126,21 @@ test("a sibling repo target finds the profile", (t) => {
   assert.equal(guard(web, "Read", { file_path: join(web, "config", "app.secret.json") }).code, 2);
   assert.equal(guard(web, "Grep", { pattern: "x", path: "config" }).code, 2);
   assert.equal(guard(web, "Read", { file_path: join(web, "src", "a.ts") }).code, 0);
+});
+
+test("secrets.files applies in a git worktree of a profiled sibling, at the sibling's natural location", (t) => {
+  const ws = tempDir("wr-gr-", t);
+  initRepo(join(ws, "api"), { ".claude/webrig.json": JSON.stringify({ schemaVersion: 1,
+    repos: [{ id: "api", path: "." }, { id: "web", path: "../web" }], secrets: { files: ["web/config/*.secret.json"] }, workspaceRoot: ".." }) });
+  const web = join(ws, "web");
+  initRepo(web, { "src/a.ts": "x", "config/app.secret.json": "{}" });
+  const tree = join(tempDir("wr-gr-tree-", t), "web-wt");
+  execFileSync("git", ["worktree", "add", "-q", "--detach", tree, "main"], { cwd: web, stdio: "ignore" });
+  t.after(() => { try { execFileSync("git", ["worktree", "remove", "--force", tree], { cwd: web, stdio: "ignore" }); } catch { /* temp */ } });
+  assert.equal(guard(tree, "Read", { file_path: join(tree, "config", "app.secret.json") }).code, 2);
+  assert.equal(guard(tree, "Grep", { pattern: "x", path: "config" }).code, 2);
+  assert.equal(guard(tree, "Bash", { command: "cat config/app.secret.json" }).code, 2);
+  assert.equal(guard(tree, "Read", { file_path: join(tree, "src", "a.ts") }).code, 0);
 });
 
 test("fail-safe: a guard module that throws on load still blocks .env and allows a.ts", (t) => {

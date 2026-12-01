@@ -151,3 +151,33 @@ export function redact(text) {
   }
   return out + s.slice(curEnd >= 0 ? curEnd : 0);
 }
+
+/**
+ * The profile's `secrets.files` globs, matched relative to `workspaceRoot`, as the options
+ * isSecretPath takes; null when the profile lists none. The one place every consumer (read guard,
+ * write guard, scanner) builds them.
+ * @param {object} profile @param {string} workspaceRoot
+ * @returns {{ extraGlobs: string[], workspaceRoot: string }|null}
+ */
+export function secretOptions(profile, workspaceRoot) {
+  const files = profile && profile.secrets && Array.isArray(profile.secrets.files)
+    ? profile.secrets.files.filter((f) => typeof f === "string" && f !== "")
+    : [];
+  return files.length && workspaceRoot ? { extraGlobs: files, workspaceRoot } : null;
+}
+
+/**
+ * True when a repo file is a secret file wherever the repo is checked out: the shipped defaults on
+ * the file itself, and the profile's globs on the file at the repo's natural location (where its
+ * profiled path puts it) as well as on the file itself. So a `--repo` copy, a `--ref` worktree or
+ * a base worktree in the temp directory keeps the profile's secret files out of every scan.
+ * @param {string} root where the repo is checked out @param {string} rel repo-relative POSIX path
+ * @param {string|null} naturalRoot @param {{ extraGlobs: string[], workspaceRoot: string }|null} opts
+ */
+export function isSecretRepoFile(root, rel, naturalRoot, opts) {
+  const parts = rel.split("/");
+  const abs = join(root, ...parts);
+  if (isSecretPath(abs)) return true;
+  if (!opts || !opts.extraGlobs || !opts.extraGlobs.length) return false;
+  return isSecretPath(abs, opts) || (naturalRoot ? isSecretPath(join(naturalRoot, ...parts), opts) : false);
+}

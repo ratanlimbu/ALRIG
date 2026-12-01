@@ -4,7 +4,7 @@ import { join, resolve, relative } from "node:path";
 import { mkdirSync, writeFileSync, utimesSync, realpathSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tempDir, writeTree, initRepo } from "./helpers.mjs";
-import { findRepoRoot, mainRepoRoot, targetOf, findProfile } from "../../plugins/webrig/scripts/lib/lookup.mjs";
+import { findRepoRoot, mainRepoRoot, findProfile } from "../../plugins/webrig/scripts/lib/lookup.mjs";
 
 const SEC = 1e3;
 const profileText = (repos) => JSON.stringify({ schemaVersion: 1, repos });
@@ -93,16 +93,6 @@ test("unusable cache directory never throws", (t) => {
   initRepo(join(ws, "api"), { ".claude/webrig.json": profileText([{ id: "api", path: "." }]), "a.ts": "x" });
   writeFileSync(join(ws, "blocker"), "file");
   same(findProfile(join(ws, "api", "a.ts"), { cacheDir: join(ws, "blocker", "sub") }), join(ws, "api", ".claude", "webrig.json"));
-});
-
-test("targetOf resolves path inputs and falls back to cwd", () => {
-  const cwd = resolve(process.platform === "win32" ? "C:/w" : "/w");
-  assert.equal(targetOf({ cwd, tool_name: "Read", tool_input: { file_path: resolve(cwd, "a.ts") } }), resolve(cwd, "a.ts"));
-  assert.equal(targetOf({ cwd, tool_name: "Read", tool_input: { file_path: "rel/a.ts" } }), resolve(cwd, "rel/a.ts"));
-  assert.equal(targetOf({ cwd, tool_name: "NotebookEdit", tool_input: { notebook_path: "n.ipynb" } }), resolve(cwd, "n.ipynb"));
-  assert.equal(targetOf({ cwd, tool_name: "Grep", tool_input: { path: "src" } }), resolve(cwd, "src"));
-  assert.equal(targetOf({ cwd, tool_name: "Bash", tool_input: { command: "ls" } }), cwd);
-  assert.equal(targetOf({ cwd, tool_name: "Grep" }), cwd);
 });
 
 test("findRepoRoot returns null outside a repo", (t) => {

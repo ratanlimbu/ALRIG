@@ -1,9 +1,8 @@
 // Profile lookup by target path (design section 16). fs calls only, never spawns git, never throws.
 import { existsSync, readFileSync, readdirSync, statSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, isAbsolute } from "node:path";
-import { parseProfileText } from "./profile.mjs";
-import { defaultCaseInsensitive, toPosix } from "./glob.mjs";
+import { dirname, join, relative, resolve, isAbsolute } from "node:path";
+import { parseProfileText, pathKey } from "./profile.mjs";
 
 const NEGATIVE_TTL_MS = 60 * 1000;
 const PROFILE_REL = join(".claude", "webrig.json");
@@ -25,10 +24,7 @@ function isDir(p) {
   try { return statSync(p).isDirectory(); } catch { return false; }
 }
 
-function key(p) {
-  const s = toPosix(resolve(p)).replace(/\/+$/, "");
-  return defaultCaseInsensitive() ? s.toLowerCase() : s;
-}
+const key = (p) => pathKey(resolve(p));
 
 /** Nearest ancestor (or the directory itself) holding `.git`, or null. */
 export function findRepoRoot(dir) {
@@ -62,12 +58,27 @@ export function mainRepoRoot(repoRoot) {
   }
 }
 
-/** @param {{ cwd: string, tool_name?: string, tool_input?: object }} input */
-export function targetOf(input) {
-  const cwd = input?.cwd ?? process.cwd();
-  const ti = input?.tool_input ?? {};
-  const raw = [ti.file_path, ti.notebook_path, ti.path].find((v) => typeof v === "string" && v !== "");
-  return raw ? resolve(cwd, raw) : resolve(cwd);
+/**
+ * A function mapping a path inside the git worktree that holds `from` to the same path in that
+ * worktree's main checkout, the repo's natural location, which the profile's secrets.files globs
+ * are written against. Identity outside a linked worktree. Never throws.
+ * @returns {(p: string) => string}
+ */
+export function naturalMapper(from) {
+  const same = (p) => p;
+  try {
+    const abs = resolve(from);
+    const repoRoot = findRepoRoot(isDir(abs) ? abs : dirname(abs));
+    if (!repoRoot) return same;
+    const main = mainRepoRoot(repoRoot);
+    if (key(main) === key(repoRoot)) return same;
+    return (p) => {
+      const r = relative(repoRoot, p);
+      return r === "" || r.startsWith("..") || isAbsolute(r) ? p : join(main, r);
+    };
+  } catch {
+    return same;
+  }
 }
 
 function mtimeOf(p) {

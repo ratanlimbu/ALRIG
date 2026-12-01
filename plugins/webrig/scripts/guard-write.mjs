@@ -1,11 +1,11 @@
 // Write guard rules (design sections 16 and 23.8): Edit, Write and NotebookEdit. Node 22+, no dependencies.
 // It judges only what the edit introduces: a violation already in the file never blocks an unrelated edit.
 import { readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, join, resolve, isAbsolute } from "node:path";
-import { findProfile } from "./lib/lookup.mjs";
-import { loadProfile, openWorkspace, parseRef, validateRules } from "./lib/profile.mjs";
-import { SECRET_PATTERNS, isSecretPath, realPathOf, INLINE_SECRET_REGEXES } from "./lib/secrets.mjs";
-import { defaultCaseInsensitive, matchGlob, toPosix } from "./lib/glob.mjs";
+import { basename, join, resolve, isAbsolute } from "node:path";
+import { findProfile, naturalMapper } from "./lib/lookup.mjs";
+import { loadProfile, openWorkspace, parseRef, validateRules, refCovers, pathKey, workspaceRootOf } from "./lib/profile.mjs";
+import { SECRET_PATTERNS, isSecretPath, realPathOf, INLINE_SECRET_REGEXES, secretOptions } from "./lib/secrets.mjs";
+import { toPosix } from "./lib/glob.mjs";
 import { SOURCE_EXTENSIONS, isSourceFile } from "./lib/files.mjs";
 import { createResolver, parseImportsText } from "./lib/imports.mjs";
 
@@ -13,11 +13,7 @@ if (process.env.WEBRIG_TEST_THROW === "1") throw new Error("WEBRIG_TEST_THROW");
 
 const nonEmpty = (v) => typeof v === "string" && v !== "";
 const asList = (v) => (Array.isArray(v) ? v.filter(nonEmpty) : nonEmpty(v) ? [v] : []);
-const ci = defaultCaseInsensitive();
-const keyOf = (p) => {
-  const s = toPosix(p).replace(/\/+$/, "");
-  return ci ? s.toLowerCase() : s;
-};
+const keyOf = pathKey;
 
 const secretFileText = (name) =>
   `This edit writes to the secret file ${name}. Keep the value out of the repository and list the variable name in .env.example.`;
@@ -119,26 +115,16 @@ function countMatches(re, text) {
 
 const grows = (re, before, after) => countMatches(re, after) > countMatches(re, before);
 
-/** Glob match, or the glob names a directory the path is under (as profile refs do). */
-function globCovers(glob, rel) {
-  const g = toPosix(glob).replace(/^\.\//, "").replace(/\/+$/, "");
-  if (g === "" || g === ".") return true;
-  if (matchGlob(g, rel, { caseInsensitive: ci })) return true;
-  const a = ci ? g.toLowerCase() : g;
-  const b = ci ? rel.toLowerCase() : rel;
-  return b === a || b.startsWith(a + "/");
-}
-
 /** True when the target (repo, repo-relative path) is covered by one of the scope entries. */
 function inScope(entries, repo, rel, { tiers }) {
   for (const entry of asList(entries)) {
     let ref = null;
     try { ref = parseRef(entry); } catch { ref = null; }
     if (ref) {
-      if (ref.repoId === repo.id && globCovers(ref.glob, rel)) return true;
+      if (ref.repoId === repo.id && refCovers(ref.glob, rel)) return true;
     } else if (tiers && repo.tiers.includes(entry)) {
       const sub = repo.tierPaths[entry];
-      if (!nonEmpty(sub) || globCovers(sub, rel)) return true;
+      if (!nonEmpty(sub) || refCovers(sub, rel)) return true;
     }
   }
   return false;
@@ -290,14 +276,6 @@ function loadReason(error) {
   return m ? m[1] : "it is not valid JSON";
 }
 
-function secretOptions(profile, profilePath) {
-  const files = Array.isArray(profile.secrets.files) ? profile.secrets.files.filter(nonEmpty) : [];
-  if (!files.length) return null;
-  const profileRepoRoot = resolve(dirname(profilePath), "..");
-  const ws = nonEmpty(profile.workspaceRoot) ? profile.workspaceRoot : ".";
-  return { extraGlobs: files, workspaceRoot: resolve(profileRepoRoot, ws) };
-}
-
 /** Inline-only decision for malformed input: the shipped secret-file names. */
 function inlineDecision(input) {
   try {
@@ -348,8 +326,10 @@ export function decideWrite(input) {
   if (problem) return isProfile ? { block: false } : { block: true, message: profileText(profilePath, problem) };
 
   // Rule 1 with the profile's secrets.files.
-  const opts = secretOptions(profile, profilePath);
-  if (opts && isSecretPath(abs, opts)) return { block: true, message: secretFileText(basename(abs)) };
+  const opts = secretOptions(profile, workspaceRootOf(profilePath, profile));
+  if (opts && (isSecretPath(abs, opts) || isSecretPath(naturalMapper(abs)(abs), opts))) {
+    return { block: true, message: secretFileText(basename(abs)) };
+  }
 
   // Rules 3 to 6: forbidden patterns and direct invariants.
   if (after === before) return { block: false };

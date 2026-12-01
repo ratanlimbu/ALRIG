@@ -1,7 +1,7 @@
 // Profile loader, defaults, workspace resolution and refs. No dependencies; Node 22+.
 import { readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { matchGlob, defaultCaseInsensitive } from "./glob.mjs";
+import { matchGlob, defaultCaseInsensitive, toPosix } from "./glob.mjs";
 import { listRepoFiles } from "./files.mjs";
 
 export const SUPPORTED_SCHEMA = 1;
@@ -79,16 +79,34 @@ function isDir(p) {
   try { return statSync(p).isDirectory(); } catch { return false; }
 }
 
-/** @returns {import("./profile.mjs").Workspace} see constraints typedefs */
+/** Comparison key of a path: POSIX separators, no trailing slash, lower case where paths ignore case. */
+export function pathKey(p) {
+  const s = toPosix(String(p)).replace(/(.)\/+$/, "$1");
+  return defaultCaseInsensitive() ? s.toLowerCase() : s;
+}
+
+/** The workspace root a profile names, resolved against the repo that holds the profile. */
+export function workspaceRootOf(profilePath, profile) {
+  const ws = typeof profile?.workspaceRoot === "string" && profile.workspaceRoot !== "" ? profile.workspaceRoot : ".";
+  return resolve(dirname(profilePath), "..", ws);
+}
+
+/**
+ * @returns {import("./profile.mjs").Workspace} see constraints typedefs. Each repo also carries
+ * `naturalRoot`, where its profiled path puts it, which secrets.files is matched against even when
+ * the repo is checked out elsewhere (--repo, --ref, a base worktree).
+ */
 export function openWorkspace(profilePath, profile, opts = {}) {
   const overrides = opts.repoOverrides ?? {};
   const profileRepoRoot = resolve(dirname(profilePath), "..");
-  const workspaceRoot = resolve(profileRepoRoot, profile.workspaceRoot ?? ".");
+  const workspaceRoot = workspaceRootOf(profilePath, profile);
   const repos = (profile.repos ?? []).map((r) => {
-    const root = overrides[r.id] ? resolve(overrides[r.id]) : resolve(profileRepoRoot, r.path ?? ".");
+    const naturalRoot = resolve(profileRepoRoot, r.path ?? ".");
+    const root = overrides[r.id] ? resolve(overrides[r.id]) : naturalRoot;
     return {
       id: r.id,
       root,
+      naturalRoot,
       tiers: Array.isArray(r.tiers) ? r.tiers : [],
       tierPaths: isObj(r.tierPaths) ? r.tierPaths : {},
       readOnly: r.readOnly === true,
@@ -113,12 +131,18 @@ function getRepo(ws, repoId) {
   return repo;
 }
 
-function globMatches(glob, rel) {
-  const g = glob.replace(/\/+$/, "");
-  const opts = { caseInsensitive: defaultCaseInsensitive() };
-  if (matchGlob(g, rel, opts)) return true;
-  const a = opts.caseInsensitive ? g.toLowerCase() : g;
-  const b = opts.caseInsensitive ? rel.toLowerCase() : rel;
+/**
+ * True when the glob part of a profile ref covers the repo-relative path: a glob match, or the
+ * glob names the file or a directory the path is under. A leading "./" is ignored; "" and "."
+ * cover the whole repo.
+ */
+export function refCovers(glob, rel) {
+  const g = toPosix(String(glob)).replace(/^\.\//, "").replace(/\/+$/, "");
+  if (g === "" || g === ".") return true;
+  const ci = defaultCaseInsensitive();
+  if (matchGlob(g, rel, { caseInsensitive: ci })) return true;
+  const a = ci ? g.toLowerCase() : g;
+  const b = ci ? rel.toLowerCase() : rel;
   return b === a || b.startsWith(a + "/");
 }
 
@@ -126,7 +150,7 @@ export function filesForRef(ws, ref) {
   const { repoId, glob } = parseRef(ref);
   const repo = getRepo(ws, repoId);
   if (!repo.exists) return { repo, files: [] };
-  return { repo, files: listRepoFiles(repo.root).filter((f) => globMatches(glob, f)) };
+  return { repo, files: listRepoFiles(repo.root).filter((f) => refCovers(glob, f)) };
 }
 
 /** Files of each repo whose tiers include `tier`, narrowed to that repo's tierPaths entry when it has one. */
@@ -135,7 +159,7 @@ export function filesForTier(ws, tier) {
     if (!repo.exists) return { repo, files: [] };
     let files = listRepoFiles(repo.root);
     const sub = repo.tierPaths[tier];
-    if (sub) files = files.filter((f) => globMatches(sub, f));
+    if (sub) files = files.filter((f) => refCovers(sub, f));
     return { repo, files };
   });
 }
@@ -144,7 +168,7 @@ export function isPlanned(ws, repoId, relPath) {
   for (const ref of ws.profile.planned ?? []) {
     let p;
     try { p = parseRef(ref); } catch { continue; }
-    if (p.repoId === repoId && globMatches(p.glob, relPath)) return true;
+    if (p.repoId === repoId && refCovers(p.glob, relPath)) return true;
   }
   return false;
 }
