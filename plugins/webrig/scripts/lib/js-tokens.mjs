@@ -1,9 +1,10 @@
 // JS/TS tokens for the source-shape recogniser (lib/js-shapes.mjs). No dependencies; Node 22+.
 // Not a full lexer: enough to keep comments, strings, template literals (with `${}` nesting) and
 // regex literals from being mistaken for code. JSX is not recognised, but three rules keep JSX
-// from turning into strings or regexes: no regex starts right after `<` or at `/>`, a regex whose
-// flags are not valid flags (or that is followed by `>`, as in `</div>`) is punctuation, and a
-// quote whose string does not close on its line is skipped (JSX text such as `Don't`).
+// from turning into strings or regexes: no regex starts right after `<`, nor at a `/>` that follows
+// `}` or `>` (a self-closing tag such as `<A b={x} />`), a regex whose flags are not valid flags
+// (or that is followed by `>`, as in `</div>`) is punctuation, and a quote whose string does not
+// close on its line is skipped (JSX text such as `Don't`).
 
 // After one of these words, `/` starts a regex literal; after any other word it divides.
 const REGEX_AFTER_WORD = new Set([
@@ -281,7 +282,9 @@ export function scanTokens(text, withPos = false) {
           i = e < 0 ? n : e + 2;
           continue;
         }
-        if (d !== 62 && regexAllowed(out[out.length - 1], condClose)) {
+        const prev = out[out.length - 1];
+        const tagSlash = d === 62 && prev !== undefined && prev.type === "punct" && (prev.value === "}" || prev.value === ">");
+        if (!tagSlash && regexAllowed(prev, condClose)) {
           const tok = readRegex();
           if (tok) { out.push(tok); continue; }
         }

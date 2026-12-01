@@ -301,6 +301,11 @@ test("M7: export default function has no exports entry", () => {
   assert.deepEqual(s.calls.map((c) => c.callee), [["k"]]);
 });
 
+test("C2: a regex that starts with > is still a regex outside a JSX tag", () => {
+  assert.deepEqual(shapesOf('s.replace(/>/g, "&gt;")').calls[0].args, [{ kind: "regex", source: ">", line: 1 }, str("&gt;")]);
+  assert.deepEqual(brief(tokenize("<A b={x} /> t / u")).slice(6), [["punct", "}"], ["punct", "/"], ["punct", ">"], ["ident", "t"], ["punct", "/"], ["ident", "u"]]);
+});
+
 test("M7: a regex after } and after else", () => {
   const s = shapesOf("if (a) {}\n/x/.test(s); if (b) c(); else /y/.test(t)");
   assert.deepEqual(s.calls.filter((c) => c.receiver).map((c) => c.receiver.source), ["x", "y"]);
