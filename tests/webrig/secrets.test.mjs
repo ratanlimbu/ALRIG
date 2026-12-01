@@ -58,11 +58,23 @@ test("windowsPath and msysPath normalise on win32 only", async () => {
   assert.ok(isSecretPath("C:\\r\\appsettings" + ".Production.json "));
   const drive = process.cwd()[0];
   assert.equal(msysPath(`/${drive.toLowerCase()}/ws/a`), `${drive.toUpperCase()}:/ws/a`);
-  assert.equal(msysPath(`/${drive.toLowerCase()}`), `${drive.toUpperCase()}:/`);
+  assert.equal(msysPath(`/${drive.toLowerCase()}/`), `${drive.toUpperCase()}:/`);
   assert.equal(msysPath("/cd/ws"), null);
   assert.equal(msysPath("C:/ws"), null);
   assert.equal(pathForms("C:\\x", `/${drive}/ws/a`).length, 2);
   assert.equal(pathForms("C:\\x", "a/b").length, 1);
+});
+
+test("msysPath reads a drive only when a path follows the letter, so a bare switch such as /c is never a drive", async () => {
+  const { msysPath, pathForms } = await import("../../plugins/webrig/scripts/lib/secrets.mjs");
+  for (const s of ["/c", "/s", "/q", "\\c", `/${process.cwd()[0].toLowerCase()}`]) {
+    assert.equal(msysPath(s), null, s);
+    assert.equal(pathForms(process.cwd(), s).length, 1, s);
+  }
+  if (process.platform !== "win32") return;
+  const drive = process.cwd()[0];
+  assert.equal(msysPath(`/${drive.toLowerCase()}/`), `${drive.toUpperCase()}:/`);
+  assert.equal(msysPath(`\\${drive.toLowerCase()}\\ws`), `${drive.toUpperCase()}:/ws`);
 });
 
 test("secretOptions anchors at the natural root and also at a differing runtime root", () => {

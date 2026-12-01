@@ -16,7 +16,7 @@ const asList = (v) => (Array.isArray(v) ? v.filter(nonEmpty) : nonEmpty(v) ? [v]
 const keyOf = pathKey;
 
 const secretFileText = (name) =>
-  `This edit writes to the secret file ${name}. Keep the value out of the repository and list the variable name in .env.example.`;
+  `This edit writes to ${name}, which is a secret file. Keep the value out of the repository and list the variable name in .env.example.`;
 const secretText = (id) => `This edit writes a secret (${id}). Read it from configuration instead.`;
 const withSource = (inv) => (nonEmpty(inv.source) ? `${inv.id} (${inv.source})` : `${inv.id}`);
 const forbiddenText = (f, where) =>

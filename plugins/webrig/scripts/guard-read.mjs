@@ -20,7 +20,7 @@ const blockedText = (name) =>
 const profileNotice = (path, reason) =>
   `The WEBRIG profile ${path} cannot be read (${reason}), so only the shipped secret-file names are blocked; fix it or run /webrig:scan.`;
 const searchText = (rel) =>
-  `This search would include the secret file ${rel}. Narrow path or glob to exclude it.`;
+  `This search would include ${rel}, which is a secret file. Narrow path or glob to exclude it.`;
 const walkText = () =>
   `This search covers more than ${WALK_LIMIT.toLocaleString("en-US")} entries outside a git repository, too many to check for secret files. Narrow path or glob to search fewer files.`;
 
@@ -70,13 +70,33 @@ function secretOptions(...targets) {
 
 /**
  * isSecretPath with the profile's globs also matched at the path's natural location: a file in a
- * linked git worktree is judged as the same file in its main checkout.
+ * linked git worktree is judged as the same file in its main checkout. `natural` is
+ * naturalMapper(abs). With `viaReal`, an existing target is also judged by what it opens, at that
+ * file's own natural location (realNatural).
  */
-function isProfiledSecret(abs, opts, natural) {
+function isProfiledSecret(abs, opts, natural, viaReal = false) {
   if (isSecretPath(abs, opts)) return true;
   if (!opts.extraGlobs) return false;
   const n = natural(abs);
-  return n !== abs && isSecretPath(n, opts);
+  if (n !== abs && isSecretPath(n, opts)) return true;
+  if (!viaReal) return false;
+  const r = realNatural(abs, opts);
+  return r !== null && r !== n && isSecretPath(r, opts);
+}
+
+/**
+ * For a target that exists, the file it opens (as Windows opens it: windowsPath) at its own
+ * natural location, so a symlink or an 8.3 short name that exists only in a linked worktree is
+ * mapped by the file it reaches, not by its typed path. Null for a missing target, when the real
+ * path is the path itself (its natural location is then the one isProfiledSecret checks), or when
+ * no glob could match the real name (mapping keeps the name; makePrefilter).
+ */
+function realNatural(abs, opts) {
+  const opened = windowsPath(abs);
+  if (!existsSync(opened)) return null;
+  const r = realPathOf(opened);
+  if (r === abs || !makePrefilter(opts)(lastSegment(windowsPath(r)))) return null;
+  return naturalMapper(r)(r);
 }
 
 /** Cheap over-approximation: could this basename be secret under the defaults or the extra globs? */
@@ -113,7 +133,7 @@ function readOne(cwd, abs) {
   if (isSecretPath(abs)) return hit;
   // The target's profile, or the session's (cwd) profile for a file outside every profiled repo.
   const opts = secretOptions(abs, cwd);
-  return opts.extraGlobs && isProfiledSecret(abs, opts, naturalMapper(abs)) ? hit : { block: false };
+  return opts.extraGlobs && isProfiledSecret(abs, opts, naturalMapper(abs), true) ? hit : { block: false };
 }
 
 // ---------------------------------------------------------------- Grep
@@ -204,7 +224,7 @@ function grepOne(cwd, ti, given) {
 
   const st = statOf(root);
   if (!st || !st.isDirectory()) {
-    return isProfiledSecret(root, opts, natural) ? { block: true, message: searchText(relCwd(root)) } : { block: false };
+    return isProfiledSecret(root, opts, natural, true) ? { block: true, message: searchText(relCwd(root)) } : { block: false };
   }
 
   const files = grepCandidates(root);
@@ -329,12 +349,19 @@ function shellDecision(cwd, ti) {
     const viaCwd = natural(abs);
     if (viaCwd !== abs && isSecretPath(viaCwd, opts)) return true;
     could ??= makePrefilter(opts);
-    // The name as typed, or the name it resolves to (a symlink, an 8.3 short name), could match.
-    // Only a path that exists can resolve to another name, so only one is resolved.
-    if (!could(lastSegment(windowsPath(abs))) &&
-        !(existsSync(abs) && could(lastSegment(windowsPath(realPathOf(abs)))))) return false;
+    // Judged as Windows opens it (trailing dots and spaces dropped; Node does not drop them): the
+    // name as typed, or the name it resolves to (a symlink, an 8.3 short name), could match. Only
+    // a path that exists can resolve to another name, so only one is resolved.
+    const opened = windowsPath(abs);
+    const real = existsSync(opened) ? realPathOf(opened) : null;
+    if (!could(lastSegment(opened)) && !(real !== null && could(lastSegment(windowsPath(real))))) return false;
     const own = ownNatural(abs);
-    return own !== abs && own !== viaCwd && isSecretPath(own, opts);
+    if (own !== abs && own !== viaCwd && isSecretPath(own, opts)) return true;
+    // The file it opens, at that file's own natural location: a symlink or an 8.3 short name that
+    // exists only in a linked worktree maps by what it reaches.
+    if (real === null) return false;
+    const realOwn = ownNatural(real);
+    return realOwn !== real && realOwn !== own && realOwn !== viaCwd && isSecretPath(realOwn, opts);
   };
   const check = (opts, natural) => {
     for (const tok of tokens) {

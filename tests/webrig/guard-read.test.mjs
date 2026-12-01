@@ -49,7 +49,7 @@ test("repo-wide Grep skips a git-ignored .env, blocks a tracked one, and honours
   const tracked = repo(t, { [ENV]: "A=" + "1\n" });
   const r = guard(tracked.root, "Grep", { pattern: "A", output_mode: "files_with_matches" });
   assert.equal(r.code, 2, r.stderr);
-  assert.match(r.stderr, /This search would include the secret file \.env\. Narrow path or glob/);
+  assert.match(r.stderr, /This search would include \.env, which is a secret file\. Narrow path or glob/);
   assert.equal(guard(tracked.root, "Grep", { pattern: "A", glob: "*.ts" }).code, 0);
   assert.equal(guard(tracked.root, "Grep", { pattern: "A", path: "src" }).code, 0);
 });
@@ -182,12 +182,15 @@ test("a shell command naming a secret file inside a worktree is blocked from the
   }
 });
 
-/** A profiled repo app (secrets.files app/config/prod.json) with worktrees .claude/worktrees/w1 and ../app-wt. */
-function worktreeLayout(t) {
+/**
+ * A profiled repo app (secrets.files app/config/prod.json, plus `secrets`) with worktrees
+ * .claude/worktrees/w1 and ../app-wt; `files` are committed too.
+ */
+function worktreeLayout(t, { secrets = [], files = {} } = {}) {
   const ws = tempDir("wr-gr-", t);
   const root = join(ws, "app");
-  initRepo(root, { "src/a.ts": "x", "config/prod.json": "{}", ".claude/webrig.json": JSON.stringify({ schemaVersion: 1,
-    repos: [{ id: "app", path: "." }], secrets: { files: ["app/config/prod.json"] }, workspaceRoot: ".." }) });
+  initRepo(root, { "src/a.ts": "x", "config/prod.json": "{}", ...files, ".claude/webrig.json": JSON.stringify({ schemaVersion: 1,
+    repos: [{ id: "app", path: "." }], secrets: { files: ["app/config/prod.json", ...secrets] }, workspaceRoot: ".." }) });
   const trees = [join(root, ".claude", "worktrees", "w1"), join(ws, "app-wt")];
   for (const tree of trees) {
     execFileSync("git", ["worktree", "add", "-q", "--detach", tree, "main"], { cwd: root, stdio: "ignore" });
@@ -220,6 +223,78 @@ test("a shell command naming a worktree's secret file by its 8.3 short name is b
     assert.equal(guard(root, "Bash", { command: `cat ${rel}/config/${short}` }).code, 2, `cat of ${rel}/config/${short}`);
     assert.equal(guard(root, "PowerShell", { command: `Get-Content ${rel}/config/${short}` }).code, 2, `Get-Content of ${rel}/config/${short}`);
   }
+});
+
+test("on win32 a shell command naming a worktree's secret file by its 8.3 short name with a trailing dot is blocked", (t) => {
+  if (process.platform !== "win32") return t.skip("8.3 short names and dropped trailing dots exist on win32 only");
+  const { root, trees, rels } = worktreeLayout(t);
+  const short = "PROD~1.JSO";
+  for (const dir of [root, ...trees]) {
+    if (!existsSync(join(dir, "config", short))) return t.skip("8.3 short names are not created on the temp volume");
+  }
+  for (const rel of rels) {
+    const win = rel.replace(/\//g, "\\");
+    assert.equal(guard(root, "PowerShell", { command: `Get-Content ${rel}/config/${short}.` }).code, 2, `Get-Content of ${rel}/config/${short}.`);
+    assert.equal(guard(root, "Bash", { command: `cat ${rel}/config/${short}.` }).code, 2, `cat of ${rel}/config/${short}.`);
+    assert.equal(guard(root, "PowerShell", { command: `cmd /c type ${win}\\config.\\${short}` }).code, 2, `cmd type of ${win}\\config.\\${short}`);
+    assert.equal(guard(root, "PowerShell", { command: `Get-Content ${rel}/src/a.ts.` }).code, 0, `Get-Content of ${rel}/src/a.ts.`);
+  }
+});
+
+test("on win32 a shell command naming a worktree's secret file through a symlink of another name with a trailing dot is blocked", (t) => {
+  if (process.platform !== "win32") return t.skip("Windows drops trailing dots; POSIX does not");
+  const { root, trees, rels } = worktreeLayout(t);
+  for (const dir of [root, ...trees]) {
+    const why = trySymlink(join("..", "config", "prod.json"), join(dir, "src", "cfg"));
+    if (why) return t.skip(why);
+  }
+  for (const rel of rels) {
+    assert.equal(guard(root, "PowerShell", { command: `Get-Content ${rel}/src/cfg.` }).code, 2, `Get-Content of ${rel}/src/cfg.`);
+    assert.equal(guard(root, "Bash", { command: `cat ${rel}/src/cfg.` }).code, 2, `cat of ${rel}/src/cfg.`);
+    assert.equal(guard(root, "PowerShell", { command: `Get-Content ${rel}/src/a.ts.` }).code, 0, `Get-Content of ${rel}/src/a.ts.`);
+  }
+});
+
+test("Read and a shell command of a symlink that exists only in a worktree and opens a secrets.files file are blocked", (t) => {
+  const { root, trees, rels } = worktreeLayout(t);
+  for (const tree of trees) {
+    const why = trySymlink(join("..", "config", "prod.json"), join(tree, "src", "only"));
+    if (why) return t.skip(why);
+  }
+  for (const rel of rels) {
+    const at = (...p) => join(root, ...rel.split("/"), ...p);
+    assert.equal(guard(root, "Bash", { command: `cat ${rel}/src/only` }).code, 2, `cat of ${rel}/src/only`);
+    assert.equal(guard(root, "PowerShell", { command: `Get-Content ${rel}/src/only` }).code, 2, `Get-Content of ${rel}/src/only`);
+    assert.equal(guard(root, "Read", { file_path: at("src", "only") }).code, 2, `Read of ${rel}/src/only`);
+    assert.equal(guard(root, "Bash", { command: `cat ${rel}/src/a.ts` }).code, 0, `cat of ${rel}/src/a.ts`);
+    assert.equal(guard(root, "Read", { file_path: at("src", "a.ts") }).code, 0, `Read of ${rel}/src/a.ts`);
+  }
+});
+
+test("Read and a shell command of a worktree-only secrets.files file by its 8.3 short name are blocked", (t) => {
+  if (process.platform !== "win32") return t.skip("8.3 short names exist on win32 only");
+  const { root, trees, rels } = worktreeLayout(t, { secrets: ["app/config/dev.json"], files: { ".gitignore": "config/dev.json\n" } });
+  for (const tree of trees) writeTree(tree, { "config/dev.json": "{}" });
+  const short = "DEV~1.JSO";
+  for (const tree of trees) {
+    if (!existsSync(join(tree, "config", short))) return t.skip("8.3 short names are not created on the temp volume");
+  }
+  for (const rel of rels) {
+    const at = (...p) => join(root, ...rel.split("/"), ...p);
+    assert.equal(guard(root, "Bash", { command: `cat ${rel}/config/dev.json` }).code, 2, `cat of ${rel}/config/dev.json`);
+    assert.equal(guard(root, "Bash", { command: `cat ${rel}/config/${short}` }).code, 2, `cat of ${rel}/config/${short}`);
+    assert.equal(guard(root, "PowerShell", { command: `Get-Content ${rel}/config/${short}` }).code, 2, `Get-Content of ${rel}/config/${short}`);
+    assert.equal(guard(root, "Read", { file_path: at("config", short) }).code, 2, `Read of ${rel}/config/${short}`);
+    assert.equal(guard(root, "Read", { file_path: at("src", "a.ts") }).code, 0, `Read of ${rel}/src/a.ts`);
+  }
+});
+
+test("a secret-file block message names a trailing-dot target and ends with one period", (t) => {
+  const { root } = repo(t, {}, { [ENV]: "A=" + "1\n" });
+  const r = guard(root, "Grep", { pattern: "A", path: ENV + "." });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /\.env\./);
+  assert.doesNotMatch(r.stderr, /\.\.(\s|$)/);
 });
 
 test("on win32 a path with trailing dots or spaces is judged as the file Windows opens", (t) => {
@@ -287,7 +362,7 @@ test("a negated Grep glob still covers a tracked secret file", (t) => {
   const { root } = repo(t, { [ENV]: "A=" + "1\n" });
   const r = guard(root, "Grep", { pattern: "A", glob: "!*.ts" });
   assert.equal(r.code, 2, r.stderr);
-  assert.match(r.stderr, /secret file \.env\./);
+  assert.match(r.stderr, /\.env, which is a secret file\./);
   assert.equal(guard(root, "Grep", { pattern: "A", glob: "!" + ENV }).code, 0);
 });
 

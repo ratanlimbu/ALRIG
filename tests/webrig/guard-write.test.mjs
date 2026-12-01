@@ -84,6 +84,16 @@ test("Write to .env is blocked; .env.example is allowed", (t) => {
   assert.equal(guard(root, ...write(root, ENV_EXAMPLE, "A=\n")).code, 0);
 });
 
+test("a secret-file block message names a trailing-dot target and ends with one period", (t) => {
+  const { root } = repo(t);
+  for (const env of [{}, { WEBRIG_TEST_THROW: "1" }]) {
+    const r = guard(root, ...write(root, ENV + ".", "A=1\n"), env);
+    assert.equal(r.code, 2, r.stderr);
+    assert.match(r.stderr, /\.env\./);
+    assert.doesNotMatch(r.stderr, /\.\.(\s|$)/, `message with ${JSON.stringify(env)}`);
+  }
+});
+
 test("NotebookEdit adding a private key to a cell is blocked", (t) => {
   const { root } = repo(t, { "nb.ipynb": "{\"cells\": []}\n" });
   const r = guard(root, "NotebookEdit", { notebook_path: join(root, "nb.ipynb"), new_source: PRIVATE_KEY });

@@ -54,16 +54,17 @@ export function windowsPath(p) {
 
 /**
  * On win32, an MSYS-style absolute path `/c/rest` as `C:/rest` when drive C: exists; otherwise
- * null. Only a single-letter first segment is read as a drive. Always null on other platforms.
+ * null. Only a single-letter first segment followed by a separator is read as a drive, so a bare
+ * switch such as `/c` or `/q` is never one (and never probes a drive). Always null on other platforms.
  * @param {string} p @returns {string|null}
  */
 export function msysPath(p) {
   if (!WIN32) return null;
-  const m = /^[\\/]([A-Za-z])(?:[\\/](.*))?$/s.exec(String(p));
+  const m = /^[\\/]([A-Za-z])[\\/](.*)$/s.exec(String(p));
   if (!m) return null;
   const drive = m[1].toUpperCase() + ":/";
   try { if (!existsSync(drive)) return null; } catch { return null; }
-  return drive + (m[2] ?? "");
+  return drive + m[2];
 }
 
 /**

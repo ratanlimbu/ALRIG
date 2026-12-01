@@ -24,7 +24,7 @@ const inlineHit = () => {
   return null;
 };
 const blockedText = (name) => mode === "write"
-  ? `This edit writes to the secret file ${name}. Keep the value out of the repository and list the variable name in .env.example.`
+  ? `This edit writes to ${name}, which is a secret file. Keep the value out of the repository and list the variable name in .env.example.`
   : `Reading ${name} is blocked because it is a secret file. Use .env.example for variable names.`;
 
 function finish(code, message, notice) {
