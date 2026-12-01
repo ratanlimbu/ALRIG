@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join, relative, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { toPosix } from "./lib/glob.mjs";
+import { listRepoFiles } from "./lib/files.mjs";
+import { pathKey } from "./lib/profile.mjs";
 
 const CONFIG = fileURLToPath(new URL("../config/gitleaks-web.toml", import.meta.url));
 
@@ -66,8 +68,12 @@ export function runSecretScan(ws, opts = {}) {
         results.push(failed(repo.id));
         continue;
       }
+      // gitleaks scans the directory, git-ignored files included; report only the repository's
+      // files (tracked, and untracked but not ignored), so a local .env or a build output is not a finding.
+      const listed = findings.length ? new Set(listRepoFiles(repo.root).map(pathKey)) : null;
       for (const f of findings) {
         const file = relFile(repo.root, f?.File);
+        if (!listed.has(pathKey(file))) continue;
         const rule = f?.RuleID ? String(f.RuleID) : "unknown-rule";
         results.push({ id: "secrets.scan", status: "FAIL",
           reason: `Possible secret (${rule}) in ${file}. Remove it and rotate the value.`,

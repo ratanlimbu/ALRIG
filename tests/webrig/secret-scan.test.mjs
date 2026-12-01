@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { tempDir, initRepo } from "./helpers.mjs";
 import { openWorkspace } from "../../plugins/webrig/scripts/lib/profile.mjs";
 import { runSecretScan } from "../../plugins/webrig/scripts/secret-scan.mjs";
@@ -91,6 +91,8 @@ test("exit 0 with no report is clean; a finding with an absolute File is repo-re
   const ws = workspace(t, { "a.txt": "x\n" });
   assert.deepEqual(runSecretScan(ws, { gitleaks: stub(t, 0) }), []);
   const abs = join(ws.repos[0].root, "src", "k.txt");
+  mkdirSync(join(ws.repos[0].root, "src"));
+  writeFileSync(abs, "k\n");
   const res = runSecretScan(ws, { gitleaks: stub(t, 1, JSON.stringify([{ File: abs, StartLine: 3 }])) });
   assert.deepEqual(res.map((r) => [r.status, r.file, r.line, r.evidence]), [["FAIL", "src/k.txt", 3, "unknown-rule"]]);
 });
@@ -102,4 +104,19 @@ test("a gitleaks that is present but fails its version probe is not reported as 
   const res = runSecretScan(ws, { gitleaks: [process.execPath, file] });
   assert.equal(res.length, 1);
   assert.match(res[0].reason, /^gitleaks did not run correctly/);
+});
+
+const CONN = "Account" + "Key=" + "abcdefgh12345678";
+
+test("a git-ignored file is not reported; a tracked one is", { skip: !HAS_GITLEAKS && "gitleaks is not installed" }, (t) => {
+  const env = "." + "env";
+  const ws = workspace(t, { ".gitignore": "dist/\nlocal" + env + "\n", [env]: "STORAGE=" + CONN + "\n", "src/ok.txt": "hello\n" });
+  writeFileSync(join(ws.repos[0].root, "local" + env), "STORAGE=" + CONN + "\n");
+  mkdirSync(join(ws.repos[0].root, "dist"));
+  writeFileSync(join(ws.repos[0].root, "dist", "bundle.js"), "const c = \"" + CONN + "\";\n");
+  const res = runSecretScan(ws);
+  const files = res.filter((r) => r.status === "FAIL").map((r) => r.file);
+  assert.ok(files.includes(env), JSON.stringify(res));
+  assert.ok(!files.includes("local" + env), JSON.stringify(res));
+  assert.ok(!files.includes("dist/bundle.js"), JSON.stringify(res));
 });
