@@ -10,9 +10,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, realpathSync
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadProfile, openWorkspace } from "./lib/profile.mjs";
+import { loadProfile, openWorkspace, pathKey } from "./lib/profile.mjs";
 import {
-  isGitRepo, isShallow, revParse, defaultBranch, mergeBase, addWorktree, removeWorktree, renamesSince, changedLines,
+  isGitRepo, isShallow, showPrefix, revParse, defaultBranch, mergeBase, addWorktree, removeWorktree, renamesSince, changedLines,
 } from "./lib/git.mjs";
 import { classify, classifyAudit } from "./lib/classify.mjs";
 import { assignFingerprints } from "./lib/fingerprint.mjs";
@@ -26,8 +26,11 @@ import { runSecretScan } from "./secret-scan.mjs";
 /** @typedef {import("./lib/output.mjs").Result} Result */
 /** @typedef {import("./lib/profile.mjs").Workspace} Workspace */
 
-/** Profile keys taken from the base profile in a diff (section 17). */
-export const RULE_KEYS = ["invariants", "forbidden", "accepted", "ci", "secrets"];
+/**
+ * Profile keys taken from the base profile in a diff (section 17): the rules, and the repos and
+ * workspace root that decide each rule's scope and where secrets.files is anchored.
+ */
+export const RULE_KEYS = ["invariants", "forbidden", "accepted", "ci", "secrets", "repos", "workspaceRoot"];
 const CHECKS = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"];
 const OPTIONS = ["--profile", "--mode", "--base", "--ref", "--repo", "--checks", "--invariants", "--format", "--out"];
 const FLAGS = ["--invariants"];
@@ -41,10 +44,18 @@ const acceptedList = (rules) => (Array.isArray(rules.accepted) ? rules.accepted.
 const acceptedSet = (rules) => new Set(acceptedList(rules).map((a) => a.fingerprint).filter((f) => typeof f === "string"));
 const locationless = (id, status, reason, repo = null) => ({ id, status, reason, repo, file: null, line: null, evidence: null });
 
-function pathKey(p) {
+/** Comparison key of a path's real location. */
+function realKey(p) {
   let r;
   try { r = realpathSync.native(p); } catch { r = resolve(p); }
-  return process.platform === "win32" || process.platform === "darwin" ? r.toLowerCase() : r;
+  return pathKey(r);
+}
+
+/** JSON text of a value with every object's keys sorted, so key order never reads as a change. */
+function canonical(v) {
+  const sort = (x) => (Array.isArray(x) ? x.map(sort)
+    : isObj(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, sort(x[k])])) : x);
+  return JSON.stringify(sort(v)) ?? "undefined";
 }
 
 /**
@@ -258,31 +269,44 @@ function run(values, temp) {
   if (!isGitRepo(natural.profileRepoRoot)) {
     throw new RunnerError(`The profile's repository ${natural.profileRepoRoot} is not a git repository; run the runner on a git checkout of it.`);
   }
-
-  const profileRepo = natural.repos.find((r) => pathKey(r.root) === pathKey(natural.profileRepoRoot)) ?? null;
-  const profileRepoId = profileRepo?.id ?? null;
-  /** The node_modules of a repo as checked out, linked beside each worktree of it. */
-  const modulesOf = (id) => join(natural.repos.find((r) => r.id === id).root, "node_modules");
-
-  // --ref: check the repo out at the paired ref and use that worktree as its head.
-  const headRoots = { ...pairs.repo };
-  for (const [id, ref] of Object.entries(pairs.ref)) {
-    if (id === profileRepoId) {
+  // The base profile is read at the same path in a base tree checked out from the top folder.
+  const prefix = showPrefix(natural.profileRepoRoot);
+  if (prefix) {
+    throw new RunnerError(`The profile must sit in the top folder of its git repository (found it under ${prefix}); move .claude/webrig.json to the repository root and run again.`);
+  }
+  const ownRepo = (ws) => ws.repos.find((r) => realKey(r.root) === realKey(ws.profileRepoRoot)) ?? null;
+  const headOwn = ownRepo(natural);
+  for (const id of Object.keys(pairs.ref)) {
+    if (id === headOwn?.id) {
       throw new RunnerError(`--ref cannot name the profile's own repo ${id}; check out that branch instead and run again.`);
     }
-    const repo = natural.repos.find((r) => r.id === id);
-    if (!repo.exists) throw new RunnerError(`Repo ${id} was not found at ${repo.root}, so --ref ${id}=${ref} cannot be checked out; pass --repo ${id}=<path>.`);
-    const sha = revParse(repo.root, ref);
-    if (!sha) throw new RunnerError(`Ref ${ref} was not found in repo ${id}; fetch it or correct --ref ${id}=${ref}.`);
-    headRoots[id] = temp.add(repo.root, sha, modulesOf(id));
   }
-  const headWs = openWorkspace(profilePath, head.profile, { repoOverrides: headRoots });
 
-  const profileRel = toPosix(profileRepo
-    ? `${profileRepo.id}/${relative(natural.profileRepoRoot, profilePath)}`
-    : relative(natural.workspaceRoot, profilePath));
+  /**
+   * --ref: each paired repo checked out at its ref, as a worktree of the repo where `ws` places
+   * it, with that checkout's node_modules linked beside it. Returns the head roots for openWorkspace.
+   */
+  const headRootsOf = (ws) => {
+    const roots = { ...pairs.repo };
+    for (const [id, ref] of Object.entries(pairs.ref)) {
+      const repo = ws.repos.find((r) => r.id === id);
+      if (!repo) continue; // not in the governing profile: profile.changed reports the change
+      if (!repo.exists) throw new RunnerError(`Repo ${id} was not found at ${repo.root}, so --ref ${id}=${ref} cannot be checked out; pass --repo ${id}=<path>.`);
+      const sha = revParse(repo.root, ref);
+      if (!sha) throw new RunnerError(`Ref ${ref} was not found in repo ${id}; fetch it or correct --ref ${id}=${ref}.`);
+      roots[id] = temp.add(repo.root, sha, join(repo.root, "node_modules"));
+    }
+    return roots;
+  };
 
-  const finish = (mode, bases, results, rules, mustFail = false) => {
+  /** SARIF anchors: the profile repo's id, and the profile file relative to that repo (else the workspace root). */
+  const sarifAnchors = (ws) => {
+    const own = ownRepo(ws);
+    return { primaryRepo: own?.id ?? null,
+      profileRel: toPosix(relative(own ? ws.profileRepoRoot : ws.workspaceRoot, profilePath)) };
+  };
+
+  const finish = (ws, mode, bases, results, rules, mustFail = false) => {
     const ci = isObj(rules.ci) ? rules.ci : {};
     const format = values.format ?? ci.format ?? "sarif";
     if (!["json", "sarif"].includes(format)) {
@@ -290,15 +314,16 @@ function run(values, temp) {
     }
     const text = format === "json"
       ? toJson({ mode, bases, results })
-      : toSarif({ results, profileRel, accepted: acceptedList(rules) });
+      : toSarif({ results, ...sarifAnchors(ws), accepted: acceptedList(rules) });
     writeReport(text, values.out);
     const code = exitCode(results, { failOn: ci.failOn ?? "new", failOnUnverified: ci.failOnUnverified === true }, mode);
     return mustFail ? Math.max(code, 1) : code;
   };
 
   if (values.mode === "audit") {
+    const headWs = openWorkspace(profilePath, head.profile, { repoOverrides: headRootsOf(natural) });
     const rules = rulesOf(head.profile);
-    return finish("audit", {}, classifyAudit(collect(headWs, rules, narrow), acceptedSet(rules)), rules);
+    return finish(headWs, "audit", {}, classifyAudit(collect(headWs, rules, narrow), acceptedSet(rules)), rules);
   }
 
   // Diff: the base of each existing repo, materialised as a detached worktree.
@@ -306,29 +331,37 @@ function run(values, temp) {
   const baseRoots = {};
   /** @type {Map<string, NoBase>} */
   const noBase = new Map();
-  for (const repo of headWs.repos) {
-    if (!repo.exists) continue;
-    const b = resolveBase(`Repo ${repo.id}`, repo.root, pairs.base[repo.id], repo.id);
-    if (b.sha) bases[repo.id] = b.sha;
-    else noBase.set(repo.id, b.noBase);
-  }
-  for (const [id, sha] of Object.entries(bases)) {
-    try {
-      baseRoots[id] = temp.add(headWs.repos.find((r) => r.id === id).root, sha, modulesOf(id));
-    } catch {
-      delete bases[id];
-      noBase.set(id, worktreeFailed(`Repo ${id}`, sha));
+  /** Repos below the top folder of their git repository: not compared, reported as profile.stale. */
+  const notTop = new Map();
+  /** Resolves and checks out the base of `repo` once; records why there is none. */
+  const prepare = (repo, ownId) => {
+    if (!repo.exists || Object.hasOwn(bases, repo.id) || noBase.has(repo.id) || notTop.has(repo.id)) return;
+    if (repo.id !== ownId) {
+      const below = showPrefix(repo.root);
+      if (below) {
+        notTop.set(repo.id, `Repo ${repo.id} at ${repo.root} is not the top folder of its git repository (found it under ${below}), so all its findings count as new; point its path or --repo ${repo.id} at the repository root.`);
+        return;
+      }
     }
-  }
+    const b = resolveBase(`Repo ${repo.id}`, repo.root, pairs.base[repo.id], repo.id);
+    if (!b.sha) { noBase.set(repo.id, b.noBase); return; }
+    try {
+      baseRoots[repo.id] = temp.add(repo.root, b.sha, join(repo.root, "node_modules"));
+      bases[repo.id] = b.sha;
+    } catch {
+      noBase.set(repo.id, worktreeFailed(`Repo ${repo.id}`, b.sha));
+    }
+  };
 
   // The base profile, read from the profile repo's base tree at the same relative path. Without
   // that tree the base rules are unknown: the run reports it and fails (it cannot be accepted).
   let baseProfileRoot = null;
   /** @type {NoBase|null} */
   let profileNoBase = null;
-  if (profileRepo) {
-    baseProfileRoot = baseRoots[profileRepo.id] ?? null;
-    if (!baseProfileRoot) profileNoBase = noBase.get(profileRepo.id) ?? null;
+  if (headOwn) {
+    prepare(headOwn, headOwn.id);
+    baseProfileRoot = baseRoots[headOwn.id] ?? null;
+    if (!baseProfileRoot) profileNoBase = noBase.get(headOwn.id) ?? null;
   } else {
     const label = "The profile's repository";
     const b = resolveBase(label, natural.profileRepoRoot, undefined);
@@ -338,59 +371,81 @@ function run(values, temp) {
     }
   }
   const baseProfilePath = baseProfileRoot ? join(baseProfileRoot, relative(natural.profileRepoRoot, profilePath)) : null;
-  let rules = rulesOf(head.profile);
+  // The governing profile: the base one when it can be read, else the head one.
+  let governing = head.profile;
   const changedResults = [];
-  const noBaseResults = [...noBase].map(([id, b]) =>
-    locationless("runner.no-base", "UNVERIFIED", id === profileRepoId ? profileReason(b) : siblingReason(b), id));
-  if (profileNoBase && !profileRepo) {
-    noBaseResults.push(locationless("runner.no-base", "UNVERIFIED", profileReason(profileNoBase), null));
-  }
   if (baseProfilePath && existsSync(baseProfilePath)) {
     const base = loadProfile(baseProfilePath);
     if (base.error) {
       changedResults.push(locationless("profile.changed", "FAIL",
         "The base profile cannot be parsed, so this run judges the change by the head profile's rules; merge the fix with a reviewer's override.",
-        profileRepoId));
+        headOwn?.id ?? null));
     } else {
-      rules = rulesOf(base.profile);
-      const keys = RULE_KEYS.filter((k) => JSON.stringify(base.profile[k]) !== JSON.stringify(head.profile[k]));
+      governing = base.profile;
+      const keys = RULE_KEYS.filter((k) => canonical(base.profile[k]) !== canonical(head.profile[k]));
       if (keys.length) {
         changedResults.push(locationless("profile.changed", "FAIL",
           `The profile changes ${keys.join(", ")}, so this run judges the change by the base profile's values; merge it with a reviewer's override, ideally in a pull request of its own.`,
-          profileRepoId));
+          headOwn?.id ?? null));
       }
     }
   }
+  const rules = rulesOf(governing);
+  // Scopes, repo paths and the secrets anchoring come from the governing profile; --repo and
+  // --ref still choose where a repo is checked out.
+  const scope = { ...head.profile, repos: governing.repos, workspaceRoot: governing.workspaceRoot };
+  const govNatural = openWorkspace(profilePath, scope, { repoOverrides: pairs.repo });
+  const govOwn = ownRepo(govNatural);
+  const profileRepoId = govOwn?.id ?? null;
+  if (headOwn && govOwn && headOwn.id !== govOwn.id) {
+    // The head renamed the profile's own repo: its base tree belongs to the governing id.
+    for (const m of [bases, baseRoots]) {
+      if (Object.hasOwn(m, headOwn.id)) { m[govOwn.id] = m[headOwn.id]; delete m[headOwn.id]; }
+    }
+    if (noBase.has(headOwn.id)) { noBase.set(govOwn.id, noBase.get(headOwn.id)); noBase.delete(headOwn.id); }
+  }
+  const headWs = openWorkspace(profilePath, scope, { repoOverrides: headRootsOf(govNatural) });
+  for (const repo of headWs.repos) prepare(repo, profileRepoId);
+  const inHead = (id) => headWs.repos.some((r) => r.id === id);
 
-  const headResults = [...noBaseResults, ...changedResults, ...collect(headWs, rules, narrow)];
+  const noBaseResults = [...noBase].filter(([id]) => inHead(id)).map(([id, b]) =>
+    locationless("runner.no-base", "UNVERIFIED", id === profileRepoId ? profileReason(b) : siblingReason(b), id));
+  if (profileNoBase && !headOwn) {
+    noBaseResults.push(locationless("runner.no-base", "UNVERIFIED", profileReason(profileNoBase), null));
+  }
+  const notTopResults = [...notTop].map(([id, reason]) => locationless("profile.stale", "UNVERIFIED", reason, id));
+
+  const headResults = [...noBaseResults, ...notTopResults, ...changedResults, ...collect(headWs, rules, narrow)];
+  const compared = Object.keys(baseRoots).filter(inHead);
   let baseResults = [];
-  if (Object.keys(baseRoots).length) {
-    const opened = openWorkspace(profilePath, head.profile, { repoOverrides: { ...pairs.repo, ...baseRoots } });
+  if (compared.length) {
+    const opened = openWorkspace(profilePath, scope, { repoOverrides: { ...pairs.repo, ...baseRoots } });
     const baseWs = {
       ...opened,
       profilePath: baseProfilePath ?? opened.profilePath,
       profileRepoRoot: baseProfileRoot ?? opened.profileRepoRoot,
       // A repo without a base is not compared: its findings all count as new.
-      repos: opened.repos.map((r) => (baseRoots[r.id] ? r : { ...r, exists: false })),
+      repos: opened.repos.map((r) => (compared.includes(r.id) ? r : { ...r, exists: false })),
     };
     baseResults = collect(baseWs, rules, narrow);
   }
 
   const renames = new Map();
   const changed = new Map();
-  for (const [id, sha] of Object.entries(bases)) {
+  for (const id of compared) {
     const root = headWs.repos.find((r) => r.id === id).root;
-    renames.set(id, renamesSince(root, sha));
-    changed.set(id, changedLines(root, sha));
+    renames.set(id, renamesSince(root, bases[id]));
+    changed.set(id, changedLines(root, bases[id]));
   }
   const results = classify(headResults, baseResults, { renames, changed, acceptedFingerprints: acceptedSet(rules) })
     .map((r) => {
       // Never waived by the accepted list: one changes that list, the other leaves it unchecked.
       if (r.id === "profile.changed") return { ...r, new: true, accepted: false };
       if (r.id === "runner.no-base" && profileNoBase && r.repo === profileRepoId) return { ...r, new: true, accepted: false };
-      return noBase.has(r.repo) ? { ...r, new: true } : r;
+      return noBase.has(r.repo) || notTop.has(r.repo) ? { ...r, new: true } : r;
     });
-  return finish("diff", bases, results, rules, profileNoBase !== null);
+  const shownBases = Object.fromEntries(compared.map((id) => [id, bases[id]]));
+  return finish(headWs, "diff", shownBases, results, rules, profileNoBase !== null);
 }
 
 /**
@@ -415,8 +470,8 @@ export async function main(argv) {
   }
 }
 
-const invoked = process.argv[1] ? pathKey(process.argv[1]) : "";
-if (invoked && invoked === pathKey(fileURLToPath(import.meta.url))) {
+const invoked = process.argv[1] ? realKey(process.argv[1]) : "";
+if (invoked && invoked === realKey(fileURLToPath(import.meta.url))) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }).catch(() => {
     process.stderr.write("The static runner stopped on an unexpected error; run it again, and report it if it repeats.\n");
     process.exitCode = 2;

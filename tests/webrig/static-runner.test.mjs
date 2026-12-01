@@ -344,7 +344,7 @@ test("--format sarif parses and has runs[0].results located at the profile", (t)
   const err = sarif.runs[0].results.find((x) => x.level === "error");
   assert.equal(err.locations[0].physicalLocation.artifactLocation.uri, "api/src/b.ts");
   const located = sarif.runs[0].results.find((x) => x.ruleId === "runner.no-typescript");
-  assert.equal(located.locations[0].physicalLocation.artifactLocation.uri, "api/.claude/webrig.json");
+  assert.equal(located.locations[0].physicalLocation.artifactLocation.uri, ".claude/webrig.json");
 });
 
 test("--out writes the report to a file", (t) => {
@@ -429,4 +429,65 @@ test("secrets.files applies to a repo's base worktree in diff mode", async (t) =
   for (const text of [toJson({ mode: "diff", bases: {}, results }), toSarif({ results, profileRel: ".claude/webrig.json" })]) {
     assert.ok(!text.includes(LEAK));
   }
+});
+
+// ---------------------------------------------------------------- repos and workspaceRoot are governed
+
+test("a head that narrows a tier with tierPaths is profile.changed; the base scope still applies", (t) => {
+  const forbidden = [{ id: "no-dyn", rule: "The browser never calls Dynamics.", pattern: "dynamics[.]com", in: ["spa"] }];
+  const p = project(t, { invariants: [] });
+  writeProfile(p.api, { ...p.profile, repos: [{ id: "api", path: ".", tiers: ["spa"] }], forbidden });
+  commitAll(p.api, "spa rule");
+  git(p.api, "branch", "-q", "-f", "main");
+  writeProfile(p.api, { ...p.profile, repos: [{ id: "api", path: ".", tiers: ["spa"], tierPaths: { spa: "apps/web" } }], forbidden });
+  writeTree(p.api, { "src/x.ts": "export const u = \"https://x.dynamics.com\";\n" });
+  commitAll(p.api, "narrow the tier and add a call");
+  const r = run(p.profilePath);
+  assert.equal(r.code, 1, r.stderr);
+  const changed = byId(r.out, "profile.changed");
+  assert.equal(changed.length, 1, JSON.stringify(r.out.results));
+  assert.match(changed[0].reason, /\brepos\b/);
+  assert.doesNotMatch(changed[0].reason, /workspaceRoot|forbidden/);
+  assert.deepEqual(fails(r.out, "forbidden.no-dyn").map((x) => [x.file, x.new]), [["src/x.ts", true]]);
+});
+
+test("the same governed values written with keys in another order are not profile.changed", (t) => {
+  const p = project(t);
+  const reordered = JSON.parse(JSON.stringify(p.profile));
+  reordered.repos = [{ tiers: ["api"], path: ".", id: "api" }];
+  reordered.ci = { format: "json" };
+  writeTree(p.api, { ".claude/webrig.json": JSON.stringify({ ci: reordered.ci, repos: reordered.repos, forbidden: [],
+    invariants: reordered.invariants, schemaVersion: 1 }, null, 2) });
+  commitAll(p.api, "reorder");
+  const r = run(p.profilePath);
+  assert.equal(byId(r.out, "profile.changed").length, 0, JSON.stringify(byId(r.out, "profile.changed")));
+});
+
+// ---------------------------------------------------------------- the profile repo is a git top level
+
+test("a profile below the top folder of its git repository exits 2", (t) => {
+  const ws = tempDir("wr-run-", t);
+  const mono = join(ws, "mono");
+  const profile = { schemaVersion: 1, repos: [{ id: "api", path: ".", tiers: ["api"] }], ci: { format: "json" } };
+  initRepo(mono, { ...IGNORE, "api/.claude/webrig.json": JSON.stringify(profile), "api/src/a.ts": "export {};\n" });
+  for (const mode of ["diff", "audit"]) {
+    const r = run(join(mono, "api", ".claude", "webrig.json"), ["--mode", mode]);
+    assert.equal(r.code, 2, r.stdout);
+    assert.equal(r.stderr.trim(), "The profile must sit in the top folder of its git repository (found it under api/); move .claude/webrig.json to the repository root and run again.");
+  }
+});
+
+test("a sibling below the top folder of its git repository is profile.stale, and its findings are new", (t) => {
+  const ban = { id: "web-console", source: "D22", kind: "pattern-ban", pattern: "console\\.log\\(", in: ["web:src/**"] };
+  const p = project(t, { invariants: [ban],
+    repos: [{ id: "api", path: ".", tiers: ["api"] }, { id: "web", path: "../mono/web", tiers: ["spa"] }] });
+  initRepo(join(p.ws, "mono"), { ...IGNORE, "web/src/app.ts": "console.log(1);\n" });
+  const r = run(p.profilePath);
+  assert.notEqual(r.code, 2, r.stderr);
+  const stale = byId(r.out, "profile.stale").filter((x) => x.repo === "web");
+  assert.equal(stale.length, 1, JSON.stringify(r.out.results));
+  assert.equal(stale[0].status, "UNVERIFIED");
+  assert.match(stale[0].reason, /top folder of its git repository/);
+  assert.equal(r.out.bases.web, undefined);
+  assert.deepEqual(fails(r.out, "invariant.web-console").map((x) => [x.file, x.new]), [["src/app.ts", true]]);
 });

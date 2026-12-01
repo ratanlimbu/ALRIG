@@ -287,8 +287,9 @@ The static runner needs no Claude, no network and no tokens. Three things matter
 The tag `webrig-v0.1.0` in the examples below is created with the 0.1.0 release; pin whichever released webrig tag you use.
 
 The runner exits `0` for no new failure, `1` for a new failure and `2` when it could not run.
-In `diff` mode it uses the base profile's `invariants`, `forbidden`, `accepted`, `ci` and
-`secrets`, so a profile change that loosens a rule fails as `profile.changed`.
+In `diff` mode it uses the base profile's `invariants`, `forbidden`, `accepted`, `ci`, `secrets`,
+`repos` and `workspaceRoot`, so a profile change that loosens a rule or narrows its scope fails
+as `profile.changed`.
 
 GitHub Actions:
 

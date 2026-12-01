@@ -100,6 +100,7 @@ Contoso example: `{ "id": "no-bc-from-browser", "source": "D4", "kind": "pattern
 | `policy` | defaulted | `{ "requireTests": "checks", "quickMaxFiles": 3, "maxParallelReviewers": 4, "maxLenses": 8, "maxSlices": 6, "maxReviewRounds": 2 }` | Limits for later stages; `requireTests` is `checks`, `changed` or `none`. |
 | `alrig` | defaulted | `null` | `installed` and `handoff`: whether ALRIG is installed and whether AL requests are written to `specs.dir`. |
 
-In a diff run, `invariants`, `forbidden`, `accepted`, `ci` and `secrets` come from the base
-profile, so a change cannot loosen the rules it is judged by; editing them is itself a
-`profile.changed` failure.
+In a diff run, `invariants`, `forbidden`, `accepted`, `ci`, `secrets`, `repos` and `workspaceRoot`
+come from the base profile, so a change cannot loosen the rules it is judged by or narrow their
+scope; editing them is itself a `profile.changed` failure. `--repo` and `--ref` still choose where
+a repo is checked out. The profile must sit in the top folder of its git repository.

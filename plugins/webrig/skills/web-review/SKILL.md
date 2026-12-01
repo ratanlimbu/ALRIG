@@ -60,8 +60,8 @@ report, so a clean result is not read as a full review.
 - A repo the profile names but that is not on disk gives `UNVERIFIED (profile.stale)`, not an error.
 - Without gitleaks the secret scan reports `secrets.scan` UNVERIFIED. Say that gitleaks is an
   optional prerequisite and that installing it fills the result.
-- A change to `invariants`, `forbidden`, `accepted`, `ci` or `secrets` in the profile reports
-  `profile.changed` in a diff; the base profile's rules apply to that run.
+- A change to `invariants`, `forbidden`, `accepted`, `ci`, `secrets`, `repos` or `workspaceRoot`
+  in the profile reports `profile.changed` in a diff; the base profile's values apply to that run.
 - Exit `2` means the runner could not run. Print its message as it is and the one step it names.
 
 End the report with the v0.1 scope sentence above.

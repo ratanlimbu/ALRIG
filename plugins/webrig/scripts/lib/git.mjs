@@ -18,6 +18,16 @@ export function secretExcludePathspecs() {
 }
 
 export const isGitRepo = (root) => git(["rev-parse", "--git-dir"], root).code === 0;
+/**
+ * Path of `root` below the top folder of its git repository ("" at the top folder, "web/" one
+ * folder down), or null when git cannot tell (not a repository, or the folder is missing).
+ * @returns {string|null}
+ */
+export function showPrefix(root) {
+  const r = git(["rev-parse", "--show-prefix"], root);
+  return r.code === 0 ? r.stdout.trim() : null;
+}
+
 export const isShallow = (root) => git(["rev-parse", "--is-shallow-repository"], root).stdout.trim() === "true";
 
 /** @returns {string|null} sha */
