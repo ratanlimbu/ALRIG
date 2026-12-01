@@ -1,0 +1,233 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { tokenize } from "../../plugins/webrig/scripts/lib/js-tokens.mjs";
+import { shapesOf } from "../../plugins/webrig/scripts/lib/js-shapes.mjs";
+
+const str = (value, line = 1) => ({ kind: "string", value, line });
+const id = (path, line = 1) => ({ kind: "ident", path, line });
+const brief = (tokens) => tokens.map((t) => [t.type, t.value]);
+
+// ---------------------------------------------------------------- tokens
+
+test("tokenize: comments dropped, strings unescaped, BOM stripped, CRLF lines", () => {
+  const toks = tokenize('﻿// c\r\n/* a\r\nb */ x = "a\\tb\\u0041\\x42";\r\ny');
+  assert.deepEqual(brief(toks), [["ident", "x"], ["punct", "="], ["string", "a\tbAB"], ["punct", ";"], ["ident", "y"]]);
+  assert.deepEqual(toks.map((t) => t.line), [3, 3, 3, 3, 4]);
+});
+
+test("tokenize: regex versus divide by the previous significant token", () => {
+  assert.deepEqual(brief(tokenize("a / b / c")).map((t) => t[0]), ["ident", "punct", "ident", "punct", "ident"]);
+  assert.deepEqual(brief(tokenize("x = /[/]a\\//g; return /b/")), [
+    ["ident", "x"], ["punct", "="], ["regex", "[/]a\\/"], ["punct", ";"], ["ident", "return"], ["regex", "b"],
+  ]);
+  assert.equal(tokenize("/a/gi")[0].flags, "gi");
+  assert.deepEqual(brief(tokenize("(a)/2")).map((t) => t[1]), ["(", "a", ")", "/", "2"]);
+  assert.deepEqual(brief(tokenize("if (x) /r/.test(y)"))[4], ["regex", "r"]);
+});
+
+test("tokenize: template quasis cooked, expressions as nested token lists", () => {
+  const [t] = tokenize("`a\\n${b + `c${d}`}e${ {f:1}.f }`");
+  assert.equal(t.type, "template");
+  assert.deepEqual(t.quasis, ["a\n", "e", ""]);
+  assert.equal(t.exprs.length, 2);
+  assert.deepEqual(brief(t.exprs[0]).slice(0, 2), [["ident", "b"], ["punct", "+"]]);
+  assert.deepEqual(t.exprs[0][2].quasis, ["c", ""]);
+  assert.deepEqual(brief(t.exprs[0][2].exprs[0]), [["ident", "d"]]);
+  assert.deepEqual(brief(t.exprs[1]).map((x) => x[1]), ["{", "f", ":", "1", "}", ".", "f"]);
+});
+
+// ---------------------------------------------------------------- brief cases
+
+test("router.get with a string and an identifier", () => {
+  const s = shapesOf('router.get("/users/:id", h)');
+  assert.deepEqual(s.calls[0], { callee: ["router", "get"], args: [str("/users/:id"), id(["h"])], line: 1 });
+});
+
+test("template literal arguments", () => {
+  assert.deepEqual(shapesOf("app.use(`/v1`, r)").calls[0].args[0], { kind: "template", quasis: ["/v1"], idents: [], line: 1 });
+  assert.deepEqual(shapesOf("cache.get(`t:${tenantId}:${companyId}`)").calls[0].args[0],
+    { kind: "template", quasis: ["t:", ":", ""], idents: ["tenantId", "companyId"], line: 1 });
+});
+
+test("storage call and storage property assignment", () => {
+  assert.deepEqual(shapesOf('localStorage.setItem("k", accessToken)').calls[0].callee, ["localStorage", "setItem"]);
+  assert.deepEqual(shapesOf("localStorage.token = x").assigns, [{ target: ["localStorage", "token"], value: id(["x"]), line: 1 }]);
+});
+
+test("comparison on .message", () => {
+  assert.deepEqual(shapesOf('if (e.message === "No access") {}').compares,
+    [{ left: id(["e", "message"]), op: "===", right: str("No access"), line: 1 }]);
+  for (const op of ["==", "!==", "!="]) assert.equal(shapesOf(`a.message ${op} "x"`).compares[0].op, op);
+});
+
+test("destructuring and member access", () => {
+  assert.deepEqual(shapesOf("const { email, upn } = claims").destructured, [{ names: ["email", "upn"], line: 1 }]);
+  assert.deepEqual(shapesOf("user.preferred_username").members, [{ object: ["user"], prop: "preferred_username", line: 1 }]);
+});
+
+test("exported route table", () => {
+  const e = shapesOf('export const ROUTES = [{ method: "GET", path: "/a" }]').exports;
+  assert.deepEqual(e.get("ROUTES"), {
+    kind: "array", line: 1,
+    items: [{ kind: "object", line: 1, props: [{ key: "method", value: str("GET") }, { key: "path", value: str("/a") }] }],
+  });
+});
+
+test("exported string enum", () => {
+  assert.deepEqual(shapesOf('export enum Codes { NotFound = "NOT_FOUND" }').exports.get("Codes"),
+    { kind: "object", props: [{ key: "NotFound", value: str("NOT_FOUND") }], line: 1 });
+});
+
+test("namespace import binding", () => {
+  assert.deepEqual(shapesOf('import * as store from "../shared/store"').bindings,
+    [{ local: "store", imported: "*", specifier: "../shared/store", line: 1 }]);
+});
+
+// ---------------------------------------------------------------- Review Focus 1
+
+test("RF1: a commented-out call is not a call", () => {
+  assert.deepEqual(shapesOf('// app.get("/x")').calls, []);
+});
+
+test("RF1: a comparison inside a string is not a comparison", () => {
+  const s = shapesOf('"a.message === b"');
+  assert.deepEqual([s.compares, s.members, s.calls], [[], [], []]);
+});
+
+test("RF1: a regex receiver with escaped slashes", () => {
+  assert.deepEqual(brief(tokenize("/\\/\\//.test(s)")), [["regex", "\\/\\/"], ["punct", "."], ["ident", "test"], ["punct", "("], ["ident", "s"], ["punct", ")"]]);
+  assert.deepEqual(shapesOf("/\\/\\//.test(s)").calls,
+    [{ callee: ["test"], receiver: { kind: "regex", source: "\\/\\/", line: 1 }, args: [id(["s"])], line: 1 }]);
+});
+
+test("RF1: a template with a substitution stays a template", () => {
+  assert.deepEqual(shapesOf("app.get(`/u/${id}`)").calls[0].args,
+    [{ kind: "template", quasis: ["/u/", ""], idents: ["id"], line: 1 }]);
+});
+
+// ---------------------------------------------------------------- Review Focus 2
+
+test("RF2: CRLF and a BOM give identical shapes and lines", () => {
+  const lf = [
+    'import { a as b } from "m";',
+    "/* one",
+    "   two */ const k = `x:${t}`;",
+    'router.get("/p", h); // tail',
+    "if (e.message !== 'n') store.set(k, 1);",
+  ].join("\n");
+  const plain = shapesOf(lf);
+  assert.deepEqual(shapesOf("﻿" + lf.replace(/\n/g, "\r\n")), plain);
+  assert.deepEqual(plain.calls.map((c) => [c.callee.join("."), c.line]), [["router.get", 4], ["store.set", 5]]);
+  assert.equal(plain.compares[0].line, 5);
+  assert.equal(plain.bindings[0].line, 1);
+  assert.equal(plain.assigns[0].line, 3);
+});
+
+// ---------------------------------------------------------------- Review Focus 5
+
+test("RF5: a 2 MB single-line minified file is shaped in under 2 s", () => {
+  const chunk = 'function q(a,b){var c=a.get("/x/"+b,function(d){return d.message==="n"?e.f(`t:${a}:${b}`):/\\/x/.test(d)});' +
+    "return{g:[1,2,c],h:a/b/2,i:{j:'k'}}}!function(){l.m=n(o,[p,q])}();";
+  const src = chunk.repeat(Math.ceil((2 * 1024 * 1024) / chunk.length));
+  const t0 = performance.now();
+  const s = shapesOf(src);
+  const ms = performance.now() - t0;
+  assert.ok(s.calls.length > 1e4);
+  assert.ok(ms < 2000, `took ${Math.round(ms)} ms`);
+});
+
+// ---------------------------------------------------------------- the rest of the contract
+
+test("exports: default, module.exports, exports.N and an export list", () => {
+  const s = shapesOf([
+    'const a = "x";',
+    "export { a as b, c, a as default };",
+    "exports.N = r;",
+    "module.exports.M = 1;",
+    'enum Local { A = "a", B }',
+  ].join("\n"));
+  assert.deepEqual([...s.exports.keys()], ["b", "c", "default", "N", "M", "Local"]);
+  assert.deepEqual(s.exports.get("b"), str("x"));
+  assert.deepEqual(s.exports.get("c"), id(["c"], 2));
+  assert.deepEqual(s.exports.get("N"), id(["r"], 3));
+  assert.deepEqual(s.exports.get("M"), { kind: "other", idents: [], line: 4 });
+  assert.deepEqual(s.exports.get("Local").props[1], { key: "B", value: { kind: "other", idents: [], line: 5 } });
+  assert.deepEqual(shapesOf("export default router").exports.get("default"), id(["router"]));
+  assert.deepEqual(shapesOf("module.exports = { a }").exports.get("default"),
+    { kind: "object", props: [{ key: "a", value: id(["a"]) }], line: 1 });
+  assert.equal(shapesOf('export { a } from "m"; export * from "n"').exports.size, 0);
+});
+
+test("bindings: default, named, require and type-only imports", () => {
+  const s = shapesOf([
+    'import d, { a as b, c } from "m";',
+    'import type { T } from "t";',
+    'const ns = require("r");',
+    'const { x, y: z } = require("q");',
+  ].join("\n"));
+  assert.deepEqual(s.bindings.map((b) => [b.local, b.imported, b.specifier, b.line]), [
+    ["d", "default", "m", 1], ["b", "a", "m", 1], ["c", "c", "m", 1], ["ns", "*", "r", 3], ["x", "x", "q", 4], ["z", "y", "q", 4],
+  ]);
+});
+
+test("calls: nested and chained in pre-order, with a call receiver", () => {
+  const s = shapesOf("res.status(500).json({ code, message: m.text(x) })");
+  assert.deepEqual(s.calls.map((c) => c.callee), [["json"], ["res", "status"], ["m", "text"]]);
+  assert.deepEqual(s.calls[0].receiver, { kind: "call", callee: ["res", "status"], args: [{ kind: "other", idents: [], line: 1 }], line: 1 });
+  assert.deepEqual(s.calls[0].args[0].props.map((p) => p.key), ["code", "message"]);
+});
+
+test("calls: computed string access, new, optional chaining and generics", () => {
+  assert.deepEqual(shapesOf('window["localStorage"].setItem(k, v)').calls[0].callee, ["window", "localStorage", "setItem"]);
+  assert.deepEqual(shapesOf("const r = new express.Router()").assigns[0].value,
+    { kind: "call", callee: ["express", "Router"], args: [], line: 1 });
+  assert.deepEqual(shapesOf("a?.b?.(c)").calls[0].callee, ["a", "b"]);
+  assert.deepEqual(shapesOf('const [v] = useState<string | null>("")').calls[0].callee, ["useState"]);
+  assert.deepEqual(shapesOf("(e as Error).message === 'x'").compares[0].left, id(["e", "message"]));
+});
+
+test("unknown constructs are skipped, never reshaped", () => {
+  assert.deepEqual(shapesOf("obj[key](1); (function () {})()").calls, []);
+  assert.equal(shapesOf("f({ ...base, code })").calls[0].args[0].kind, "other");
+  assert.equal(shapesOf("f({ [k]: 1 })").calls[0].args[0].kind, "other");
+  assert.equal(shapesOf("f([a, ...b])").calls[0].args[0].kind, "other");
+  assert.deepEqual(shapesOf("a[i] = 1; a += 2").assigns, []);
+});
+
+test("method definitions are not calls; their bodies are scanned", () => {
+  const src = [
+    "class A extends B {",
+    "  private x: Map<string, number> = new Map();",
+    "  async get(req: Request, { id }: P): Promise<void> {",
+    '    return { list() { return db.find("t") } };',
+    "  }",
+    "}",
+    "const o = { put(a) { return a.b() }, async *g() {} };",
+  ].join("\n");
+  const s = shapesOf(src);
+  assert.deepEqual(s.calls.map((c) => [c.callee.join("."), c.line]), [["Map", 2], ["db.find", 4], ["a.b", 7]]);
+  assert.deepEqual(s.destructured, [{ names: ["id"], line: 3 }]);
+});
+
+test("JSX braces are read as code, never as object methods", () => {
+  const s = shapesOf([
+    "const a = <div>{foo(bar)}</div>;",
+    '<button onClick={() => localStorage.setItem("t", tok)}>{user.email}</button>;',
+  ].join("\n"));
+  assert.deepEqual(s.calls.map((c) => [c.callee.join("."), c.line]), [["foo", 1], ["localStorage.setItem", 2]]);
+  assert.deepEqual(s.members.map((m) => [m.object.join("."), m.prop]), [["localStorage", "setItem"], ["user", "email"]]);
+});
+
+test("TypeScript types and declarations do not produce shapes", () => {
+  const src = [
+    "type T = { a: string } | ((x: number) => void);",
+    "interface I { m(): void }",
+    "declare module 'x' { export function f(): void }",
+    "function f<T>(a: T, b?: string): { k: T } { return g(a) }",
+    "const h = async (x: number): Promise<number> => x * 2;",
+  ].join("\n");
+  const s = shapesOf(src);
+  assert.deepEqual(s.calls.map((c) => c.callee), [["g"]]);
+  assert.deepEqual(s.assigns.map((a) => a.target), [["h"]]);
+  assert.deepEqual(s.assigns[0].value, { kind: "other", idents: ["x", "Promise"], line: 5 });
+});
