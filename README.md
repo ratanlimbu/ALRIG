@@ -279,9 +279,12 @@ For the stronger setup, add the lines `/webrig:scan` prints to your Claude setti
 
 The static runner needs no Claude, no network and no tokens. Three things matter in a pipeline:
 
-1. **Check out the project with full history** (`fetch-depth: 0`, `fetchDepth: 0`). The runner
-   finds each repo's merge-base with its default branch, and in a shallow clone it reports
-   `runner.no-base` for the profile's repo and exits `1`.
+1. **Check out the project with full history** (`fetch-depth: 0`, `fetchDepth: 0`), and every
+   sibling repo too. The runner finds each repo's merge-base with its default branch. In a
+   shallow clone of the profile's repo it reports `runner.no-base` and exits `1`; a shallow
+   sibling has nothing to compare with, so its failures are reported `UNVERIFIED` instead.
+   `actions/checkout` does not set `origin/HEAD`, so for a repo whose default branch is neither
+   `main` nor `master`, pass its base with `--base <id>=<sha>`.
 2. **Install the project's dependencies first** (`npm ci`). The runner reads the TypeScript
    compiler from the project's own `node_modules`, and installs nothing itself.
 3. **Run the runner from a pinned tag** of this repository. The `--depth 1` clone below is of
@@ -331,8 +334,8 @@ steps:
     displayName: Run the static runner
 ```
 
-A multi-repo workspace needs each sibling checked out at its profiled path, or passed with
-`--repo <id>=<path>`; a missing sibling gives `UNVERIFIED`, not a failure. The profile is
+A multi-repo workspace needs each sibling checked out, with full history, at its profiled
+path, or passed with `--repo <id>=<path>`; a missing sibling gives `UNVERIFIED`, not a failure. The profile is
 described in [`docs/webrig/PROFILE.md`](docs/webrig/PROFILE.md) and the design in
 [`docs/webrig/DESIGN.md`](docs/webrig/DESIGN.md).
 

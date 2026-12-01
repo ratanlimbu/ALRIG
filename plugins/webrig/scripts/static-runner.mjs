@@ -175,8 +175,11 @@ function resolveBase(label, root, explicit, id = null) {
 
 const worktreeFailed = (label, sha) =>
   ({ cause: `The base ${sha.slice(0, 12)} of ${label.charAt(0).toLowerCase()}${label.slice(1)} cannot be checked out`, fix: "check the repository and the free disk space" });
-/** A sibling without a base: compared with nothing, so its findings all count as new. */
-const siblingReason = (b) => `${b.cause}, so all its findings count as new; ${b.fix}.`;
+/** A sibling without a base: compared with nothing, so its failures cannot be judged and are reported UNVERIFIED. */
+const siblingReason = (b) => `${b.cause}, so its findings are reported UNVERIFIED instead of FAIL; ${b.fix}.`;
+/** The reason of a sibling's FAIL that has no base to be judged against, keeping what was found. */
+const unjudgedReason = (cause, reason) =>
+  `${cause}, so this finding is not judged against a base; fetch its full history and run again (the finding: ${String(reason).replace(/[.\s]+$/, "")}).`;
 /** The profile's repo without a base: the base rules are unknown, so the run must fail. */
 const profileReason = (b) => `${b.cause}, so the profile rules cannot be checked against a base; ${b.fix} and run again.`;
 
@@ -339,7 +342,7 @@ function run(values, temp) {
     if (repo.id !== ownId) {
       const below = showPrefix(repo.root);
       if (below) {
-        notTop.set(repo.id, `Repo ${repo.id} at ${repo.root} is not the top folder of its git repository (found it under ${below}), so all its findings count as new; point its path or --repo ${repo.id} at the repository root.`);
+        notTop.set(repo.id, `Repo ${repo.id} at ${repo.root} is not the top folder of its git repository (found it under ${below}), so its findings are reported UNVERIFIED instead of FAIL; point its path or --repo ${repo.id} at the repository root.`);
         return;
       }
     }
@@ -442,7 +445,14 @@ function run(values, temp) {
       // Never waived by the accepted list: one changes that list, the other leaves it unchecked.
       if (r.id === "profile.changed") return { ...r, new: true, accepted: false };
       if (r.id === "runner.no-base" && profileNoBase && r.repo === profileRepoId) return { ...r, new: true, accepted: false };
-      return noBase.has(r.repo) || notTop.has(r.repo) ? { ...r, new: true } : r;
+      if (!noBase.has(r.repo) && !notTop.has(r.repo)) return r;
+      // A sibling compared with nothing: its failures cannot be called new, so they are not
+      // FAILs. The profile's own repo keeps its FAILs, and the run fails anyway (profileNoBase).
+      if (r.status === "FAIL" && r.repo !== profileRepoId) {
+        const cause = noBase.has(r.repo) ? noBase.get(r.repo).cause : `Repo ${r.repo} is not the top folder of its git repository`;
+        return { ...r, status: "UNVERIFIED", reason: unjudgedReason(cause, r.reason), new: true };
+      }
+      return { ...r, new: true };
     });
   const shownBases = Object.fromEntries(compared.map((id) => [id, bases[id]]));
   return finish(headWs, "diff", shownBases, results, rules, profileNoBase !== null);

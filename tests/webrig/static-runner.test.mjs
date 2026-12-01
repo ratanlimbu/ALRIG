@@ -481,7 +481,7 @@ test("a profile below the top folder of its git repository exits 2", (t) => {
   }
 });
 
-test("a sibling below the top folder of its git repository is profile.stale, and its findings are new", (t) => {
+test("a sibling below the top folder of its git repository is profile.stale, and its failures are UNVERIFIED", (t) => {
   const ban = { id: "web-console", source: "D22", kind: "pattern-ban", pattern: "console\\.log\\(", in: ["web:src/**"] };
   const p = project(t, { invariants: [ban],
     repos: [{ id: "api", path: ".", tiers: ["api"] }, { id: "web", path: "../mono/web", tiers: ["spa"] }] });
@@ -493,7 +493,8 @@ test("a sibling below the top folder of its git repository is profile.stale, and
   assert.equal(stale[0].status, "UNVERIFIED");
   assert.match(stale[0].reason, /top folder of its git repository/);
   assert.equal(r.out.bases.web, undefined);
-  assert.deepEqual(fails(r.out, "invariant.web-console").map((x) => [x.file, x.new]), [["src/app.ts", true]]);
+  assert.deepEqual(byId(r.out, "invariant.web-console").map((x) => [x.status, x.file, x.new]), [["UNVERIFIED", "src/app.ts", true]]);
+  assert.match(byId(r.out, "invariant.web-console")[0].reason, /^Repo web is not the top folder of its git repository, so this finding is not judged/);
 });
 
 // ---------------------------------------------------------------- fingerprints follow the matched text
@@ -510,4 +511,24 @@ test("editing other text on a line that holds an existing pattern match keeps th
   const f = fails(r.out, "invariant.no-console");
   assert.deepEqual(f.map((x) => [x.file, x.new, x.evidence]), [["src/log.ts", false, "const total = 'x'; console.log(total);"]]);
   assert.equal(r.code, 0, JSON.stringify(r.out.results.filter((x) => x.new)));
+});
+
+// ---------------------------------------------------------------- a sibling without a base
+
+test("a shallow sibling reports its failures UNVERIFIED, naming the missing base; exit 0", (t) => {
+  const ban = { id: "web-console", source: "D22", kind: "pattern-ban", pattern: "console\\.log\\(", in: ["web:src/**"] };
+  const p = project(t, { invariants: [ban],
+    repos: [{ id: "api", path: ".", tiers: ["api"] }, { id: "web", path: "../web", tiers: ["spa"] }] });
+  const origin = join(p.ws, "web-origin");
+  initRepo(origin, { ...IGNORE, "src/app.ts": "console.log(1);\n" });
+  commitAll(origin, "second");
+  git(p.ws, "clone", "-q", "--depth", "1", pathToFileURL(origin).href, join(p.ws, "web"));
+  const r = run(p.profilePath);
+  assert.equal(r.code, 0, JSON.stringify(r.out?.results));
+  const nb = byId(r.out, "runner.no-base");
+  assert.deepEqual(nb.map((x) => [x.repo, x.status]), [["web", "UNVERIFIED"]]);
+  const f = byId(r.out, "invariant.web-console");
+  assert.deepEqual(f.map((x) => [x.status, x.file, x.line]), [["UNVERIFIED", "src/app.ts", 1]]);
+  assert.match(f[0].reason, /^Repo web is a shallow clone, so this finding is not judged against a base; fetch its full history and run again \(the finding: This text matches/);
+  assert.equal(r.out.bases.web, undefined);
 });
