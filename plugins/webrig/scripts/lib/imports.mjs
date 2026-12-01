@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { SOURCE_EXTENSIONS, isSourceFile, readText } from "./files.mjs";
+import { pathKey } from "./profile.mjs";
 
 // After one of these characters (or a keyword below), `/` starts a regex literal, not a division.
 const REGEX_AFTER = new Set(["", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "-", "*", "%", "<", ">", "~", "^"]);
@@ -347,8 +348,6 @@ export function createResolver(repoRoot, ts, opts = {}) {
 }
 
 // ---------------------------------------------------------------- graph
-
-const pathKey = (p) => (process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p);
 
 /**
  * Import graph of a repository's source files (repo-relative POSIX `files`), keyed by absolute

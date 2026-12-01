@@ -19,7 +19,7 @@ Central app repo `bc-app`.
 
 | Key | Source | Default | Meaning |
 |---|---|---|---|
-| `schemaVersion` | detected | `1` | Profile format. A newer value than WEBRIG knows stops the run. |
+| `schemaVersion` | detected | `1` | Profile format. A newer value than WEBRIG knows stops the run; a missing or non-integer value is reported as `profile.stale` and read as `1`. |
 | `shape` | detected | none | The architecture: `spa-direct`, `spa-api`, `integration`, `platform` and so on ([section 5.2](DESIGN.md#52-shapes)). You confirm it. |
 | `level` | detected | none | How much ceremony: `app`, `product` or `platform` ([section 8](DESIGN.md#8-levels)). The highest matching level is proposed. |
 | `workspaceRoot` | detected | `"."` | Folder that repo paths and `secrets.files` resolve against, for example `".."`. |

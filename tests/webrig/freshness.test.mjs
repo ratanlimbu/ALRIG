@@ -72,3 +72,21 @@ test("specs.dir, string-or-array keys and tier names in .in are handled", (t) =>
   const { results } = checkFreshness(ws);
   assert.deepEqual(results.map((r) => r.evidence).sort(), ["forbidden[0].in[1]", "specs.dir"]);
 });
+
+test("a schemaVersion that is missing or not an integer is profile.stale, not fatal", (t) => {
+  for (const [value, shown] of [[undefined, "missing"], ["1", "\"1\""], [1.5, "1.5"]]) {
+    const ws = workspace(t, { api: { "a.ts": "x\n" } }, { schemaVersion: value });
+    const { fatal, results } = checkFreshness(ws);
+    assert.equal(fatal, null, String(value));
+    assert.deepEqual(results.map((r) => [r.id, r.status, r.evidence]), [["profile.stale", "UNVERIFIED", "schemaVersion"]]);
+    assert.equal(results[0].reason,
+      `The profile's schemaVersion is ${shown}, not a schema number, so it is read as schema 1; set it to 1 or run /webrig:scan.`);
+  }
+});
+
+test("a ref written with a leading ./ is not stale", (t) => {
+  const ws = workspace(t, { api: { "src/a.ts": "x\n" } }, {
+    forbidden: [{ id: "f", rule: "r", pattern: "x", in: ["api:./src/**"] }],
+  });
+  assert.deepEqual(checkFreshness(ws).results, []);
+});

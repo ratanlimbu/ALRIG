@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { isSecretPath, redact } from "./lib/secrets.mjs";
 import { matchAny, toPosix, defaultCaseInsensitive } from "./lib/glob.mjs";
 import { listRepoFiles, readText, isSourceFile } from "./lib/files.mjs";
-import { SUPPORTED_SCHEMA } from "./lib/profile.mjs";
+import { SUPPORTED_SCHEMA, pathKey } from "./lib/profile.mjs";
 import { parseJsonc } from "./lib/imports.mjs";
 
 const TIER_ORDER = ["spa", "contract", "domain", "api", "worker"];
@@ -649,13 +649,11 @@ export function detect(dir, opts = {}) {
 
 // ------------------------------------------------------------------ CLI
 
-function pathKey(p) {
-  const r = realDir(p);
-  return defaultCaseInsensitive() ? r.toLowerCase() : r;
-}
+/** Comparison key of a path's real location. */
+const realKey = (p) => pathKey(realDir(p));
 
-const invoked = process.argv[1] ? pathKey(process.argv[1]) : "";
-if (invoked && invoked === pathKey(fileURLToPath(import.meta.url))) {
+const invoked = process.argv[1] ? realKey(process.argv[1]) : "";
+if (invoked && invoked === realKey(fileURLToPath(import.meta.url))) {
   const target = resolve(process.argv[2] ?? process.cwd());
   if (!isDir(target)) {
     process.stderr.write(`The directory ${target} does not exist; pass the repository to scan.\n`);

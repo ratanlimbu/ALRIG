@@ -435,7 +435,9 @@ export function runInvariants(ws, rules) {
   }
   const st = scanState(ws);
 
-  const noTs = st.repos.filter((r) => !st.tsAvailable.get(r.id)).map((r) => r.id);
+  // Only repos with a package.json or JavaScript/TypeScript source lose precision without TypeScript.
+  const hasJs = (repo) => st.filesOf(repo).some((f) => f === "package.json" || f.endsWith("/package.json") || isSourceFile(f));
+  const noTs = st.repos.filter((r) => !st.tsAvailable.get(r.id) && hasJs(r)).map((r) => r.id);
   if (noTs.length) {
     results.push(result("runner.no-typescript", "UNVERIFIED",
       `TypeScript is not installed in ${noTs.join(", ")}, so imports there are resolved by a text parser; install it to resolve them exactly.`));

@@ -359,3 +359,11 @@ test("pattern-ban: an in ref that matches no file is target missing; under plann
   ws.profile.planned = ["api:src/later/**"];
   assert.deepEqual(byId(run(ws, [inv]), "invariant.no-mock").map((r) => [r.status, tag(r)]), [["UNVERIFIED", "Planned"]]);
 });
+
+test("runner.no-typescript names only repos that hold JavaScript or TypeScript", (t) => {
+  const ws = workspace(t, { api: { "src/a.ts": "export {};\n" }, docs: { "README.md": "# Docs\n" }, tool: { "package.json": "{}\n" } });
+  const nots = byId(runInvariants(ws, { invariants: [], forbidden: [] }), "runner.no-typescript");
+  assert.equal(nots.length, 1);
+  assert.match(nots[0].reason, /in api, tool,/);
+  assert.doesNotMatch(nots[0].reason, /\bdocs\b/);
+});

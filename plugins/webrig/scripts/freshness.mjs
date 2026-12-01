@@ -49,10 +49,15 @@ function collectRefs(profile) {
 export function checkFreshness(ws) {
   const profile = ws.profile ?? {};
   const schema = profile.schemaVersion;
-  if (typeof schema === "number" && schema > SUPPORTED_SCHEMA) {
+  if (Number.isInteger(schema) && schema > SUPPORTED_SCHEMA) {
     return { fatal: `This profile was written by a newer WEBRIG (schema ${schema}); update the plugin and run again.`, results: [] };
   }
   const results = [];
+  if (!Number.isInteger(schema) || schema < 1) {
+    const shown = schema === undefined ? "missing" : JSON.stringify(schema);
+    results.push(stale(null, "schemaVersion",
+      `The profile's schemaVersion is ${shown}, not a schema number, so it is read as schema ${SUPPORTED_SCHEMA}; set it to ${SUPPORTED_SCHEMA} or run /webrig:scan.`));
+  }
   for (const repo of ws.repos) {
     if (!repo.exists) {
       results.push(stale(repo.id, `repos[${repo.id}]`,

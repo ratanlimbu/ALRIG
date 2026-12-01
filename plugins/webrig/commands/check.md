@@ -8,5 +8,6 @@ Load the `webrig:web-review` skill with the Skill tool and run it in **check** m
 
 Arguments: `$ARGUMENTS`
 
-This command never writes a file. A range, when given, sets the base for the diff. With
-`--ci` it runs the same runner CI runs and prints its output and exit code unchanged.
+This command never writes a file. The head is always the working tree; a range, when given,
+sets only the base for the diff, from its start. With `--ci` it runs the same runner CI runs and
+prints its output and exit code unchanged.

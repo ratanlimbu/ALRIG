@@ -20,18 +20,22 @@ report, so a clean result is not read as a full review.
 
 ## Before you run
 
-- The profile is `.claude/webrig.json` in this repo or in the repo the workspace names. When it is
-  missing or unreadable, say so and recommend `/webrig:scan`. Do not run without it.
+- Use the profile path the person gave. Otherwise find it as the hooks do: the first
+  `.claude/webrig.json` from this repo's top folder upward, else one in a sibling folder of this
+  repo whose `repos[].path` names this repo. Call that path `<profile>`. When there is none, or it
+  is unreadable, say so and recommend `/webrig:scan`. Do not run without it.
 - `node` must be on the `PATH` (Node 22 or later).
 - The runner is `"${CLAUDE_PLUGIN_ROOT}/scripts/static-runner.mjs"`. Its exit code is `0` no new
   FAIL, `1` a new FAIL, `2` the runner could not run.
-- The profile's own repo needs full git history. In a shallow clone the runner reports
-  `runner.no-base` and exits `1`; tell the person to run `git fetch --unshallow`.
+- Every repo needs full git history. In a shallow clone of the profile's own repo the runner
+  reports `runner.no-base` and exits `1`; a shallow sibling's failures come back UNVERIFIED. Tell
+  the person to run `git fetch --unshallow` in that repo.
 
 ## Check mode
 
-1. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/static-runner.mjs" --profile .claude/webrig.json --mode diff --format json`.
-   When the person gave a range, add `--base <repoId>=<sha>` for each repo it covers. Add
+1. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/static-runner.mjs" --profile "<profile>" --mode diff --format json`.
+   The head is always the working tree. When the person gave a range, its start is the base: add
+   `--base <repoId>=<sha>` for each repo it covers, and say that its end is not used. Add
    `--repo id=path` or `--ref id=ref` only when the person asks for them.
 2. Report in this order:
    - **New FAIL**, each with id, file, line and reason. These block.
@@ -45,14 +49,15 @@ report, so a clean result is not read as a full review.
 
 ## Audit mode
 
-1. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/static-runner.mjs" --profile .claude/webrig.json --mode audit --format json`.
+1. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/static-runner.mjs" --profile "<profile>" --mode audit --format json`.
 2. Group the results by id with a count for each, FAIL before UNVERIFIED.
 3. For each group, offer the person three choices:
    - **Fix later**: a plan item the person writes down.
    - **Accept**: a person adds an entry to `accepted` in the profile, with the reason and a risk
      id. You never write `accepted`; you may show the `fingerprint`, `check` and `source` fields
      the entry needs.
-   - **Leave**: it stays in audit and never fails a diff.
+   - **Leave**: it stays in audit and does not fail a diff, unless the profile sets
+     `ci.failOn: any`, which makes every existing FAIL fail a diff too.
    Fix nothing during an audit.
 
 ## Reading the result
