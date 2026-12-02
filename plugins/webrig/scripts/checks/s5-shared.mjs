@@ -109,7 +109,7 @@ function backendInterface(ctx, read) {
       findings.push(result(INTERFACE, "FAIL", `Shared-state backend ${e.target.name} is imported outside the shared-state interface; use the interface instead.`,
         { repo: info.repo.id, file: info.rel, line: e.line, evidence: lineText(info.lines, e.line), match: redact(e.target.name) }));
     }
-  });
+  }, { partial: false }); // Imports come from the graph: Shapes are never needed here.
   out.push(...findings);
   if (!out.length && examined) out.push(result(INTERFACE, "PASS", "No shared-state backend is imported outside the interface.", { match: "no backend import outside the interface" }));
   return out;

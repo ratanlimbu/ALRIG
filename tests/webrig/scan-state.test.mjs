@@ -33,6 +33,22 @@ test("filesOf excludes a secrets.files match", (t) => {
   assert.equal(st.readSource(st.repos[0], "src/x.ts"), "export const x = 1;\n");
 });
 
+test("sourceOf reads through the secret gate, once, and parses Shapes only when they are asked for", (t) => {
+  const ws = workspace(t, { api: { files: { "src/x.ts": "export const x = 1;\r\nexport const y = 2;\n", "config/app.ts": KEY + "\n" } } },
+    { secrets: { files: ["api/config/app.ts"] } });
+  const parsed = [];
+  const st = scanState(ws, { parse: (text, ts, file) => { parsed.push(file); return { partial: false, file }; } });
+  const repo = st.repos[0];
+  assert.equal(st.sourceOf(repo, "config/app.ts"), null);
+  assert.equal(st.sourceOf(repo, "src/missing.ts"), null);
+  const src = st.sourceOf(repo, "src/x.ts");
+  assert.equal(st.sourceOf(repo, "src/x.ts"), src);
+  assert.deepEqual(src.lines, ["export const x = 1;", "export const y = 2;", ""]);
+  assert.deepEqual(parsed, []);
+  assert.equal(src.shapes, src.shapes);
+  assert.deepEqual(parsed, ["api:src/x.ts"]);
+});
+
 test("refFiles probes the extension", (t) => {
   const ws = workspace(t, { api: { files: { "src/x.ts": "export const x = 1;\n" } } });
   const r = scanState(ws).refFiles("api:src/x");

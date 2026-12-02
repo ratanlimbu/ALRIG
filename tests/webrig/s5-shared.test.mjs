@@ -132,6 +132,14 @@ test("with an interface at the repo root, another repo is still checked", (t) =>
   assert.deepEqual(results.map(brief), [["S5.interface", "UNVERIFIED", null, null, null], ["S5.interface", "FAIL", "worker", "src/b.ts", 1]]);
 });
 
+test("S5 reads imports from the graph and never parses Shapes", (t) => {
+  const ctx = ctxOf(t);
+  const parsed = [];
+  const counted = { ...ctx, st: scanState(ctx.ws, { parse: (text, ts, file) => { parsed.push(file); return null; } }) };
+  assert.deepEqual(of(run(counted), "S5.interface").map(brief), [["S5.interface", "FAIL", "api", "src/modules/a.ts", 1]]);
+  assert.deepEqual(parsed, []);
+});
+
 test("a worker repo is scanned too, and an import in another repo is outside the interface", (t) => {
   const dir = tempDir("wr-s5-w-", t);
   initRepo(join(dir, "api"), { "src/shared-state/store.ts": "export {};\n", "src/shared-state/store.test.ts": "export {};\n" });

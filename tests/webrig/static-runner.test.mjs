@@ -881,6 +881,24 @@ test("platform: with TypeScript in api and web, the check results are the same",
   assert.deepEqual(located(typed.results), PLATFORM_LOCATED);
 });
 
+test("platform: each file is parsed once per scan state across S1, S3, S4 and S5, with the same results", async (t) => {
+  const { checkContext, pairedRepos } = await import(pathToFileURL(RUNNER).href);
+  const { openWorkspace, loadProfile } = await import(pathToFileURL(join(PLUGIN, "scripts", "lib", "profile.mjs")).href);
+  const { runChecks } = await import(pathToFileURL(join(PLUGIN, "scripts", "checks", "index.mjs")).href);
+  const { scanState } = await import(pathToFileURL(join(PLUGIN, "scripts", "lib", "scan-state.mjs")).href);
+  const { shapesOf } = await import(pathToFileURL(join(PLUGIN, "scripts", "lib", "js-shapes.mjs")).href);
+  const root = materialise("platform", t);
+  const ws = openWorkspace(platformProfile(root), loadProfile(platformProfile(root)).profile);
+  const plain = checkContext(ws, pairedRepos(ws, "api", {}));
+  const parses = new Map();
+  const parse = (text, ts, file) => { parses.set(file, (parses.get(file) ?? 0) + 1); return shapesOf(text, ts); };
+  const counted = { ...plain, st: scanState(plain.ws, { parse }) };
+  const results = runChecks(counted, { audit: true }).results;
+  assert.ok(parses.size > 5, `${parses.size} files parsed`);
+  assert.deepEqual([...parses].filter(([, n]) => n !== 1), []);
+  assert.deepEqual(results, runChecks(plain, { audit: true }).results);
+});
+
 test("spa-api audit: S5 is skipped for the shape, and every other built part passes; exit 0", (t) => {
   const root = materialise("spa-api", t);
   const profilePath = join(root, ".claude", "webrig.json");

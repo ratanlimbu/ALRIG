@@ -5,11 +5,16 @@ import { parseRef, refCovers, pathKey } from "./profile.mjs";
 import { listRepoFiles, isSourceFile, readText } from "./files.mjs";
 import { isSecretRepoFile, secretOptions } from "./secrets.mjs";
 import { buildImportGraph, loadTypeScript, probeModule } from "./imports.mjs";
+import { shapesOf } from "./js-shapes.mjs";
 
 const isStr = (v) => typeof v === "string" && v !== "";
 
-/** Per-run state: each repo's files, secret filter and, on first need, one shared import graph. */
-export function scanState(ws) {
+/**
+ * Per-run state: each repo's files, secret filter, each file's text and Shapes and, on first
+ * need, one shared import graph. `opts.parse(text, ts, "repoId:path")` replaces shapesOf (tests
+ * count parses with it).
+ */
+export function scanState(ws, { parse = shapesOf } = {}) {
   const repos = ws.repos.filter((r) => r.exists);
   // secrets.files is matched at each repo's natural location, wherever the repo is checked out.
   const secretOpts = secretOptions(ws.profile, ws.workspaceRoot, ws.runtimeWorkspaceRoot);
@@ -90,8 +95,27 @@ export function scanState(ws) {
     return tsCache.get(repo.id);
   };
 
+  const fileSets = new Map();
   /** Text of a file that passed the secret gate, else null. */
-  const readSource = (repo, rel) => (filesOf(repo).includes(rel) ? readText(absOf(repo, rel)) : null);
+  const readSource = (repo, rel) => {
+    if (!fileSets.has(repo.id)) fileSets.set(repo.id, new Set(filesOf(repo)));
+    return fileSets.get(repo.id).has(rel) ? readText(absOf(repo, rel)) : null;
+  };
+
+  const sources = new Map();
+  /**
+   * A file read once per scan state, through readSource: { repo, rel, abs, text, lines, shapes },
+   * or null when it cannot be read. `lines` and `shapes` are computed on first use, so a check that
+   * needs only lines never parses the file; Shapes are parsed once (with tsFor) and shared, read-only.
+   */
+  const sourceOf = (repo, rel) => {
+    const k = `${repo.id}\u0000${rel}`;
+    if (!sources.has(k)) {
+      const text = readSource(repo, rel);
+      sources.set(k, text === null ? null : lazySource(repo, rel, absOf(repo, rel), text, () => parse(text, tsFor(repo), `${repo.id}:${rel}`)));
+    }
+    return sources.get(k);
+  };
 
   let graph = null;
   /** abs path -> { repo, rel } for every file in the graph. */
@@ -127,7 +151,18 @@ export function scanState(ws) {
     return graph;
   };
 
-  return { repos, filesOf, absOf, refFiles, scopeFiles, tierFiles, holdsTier, tsAvailable, tsFor, getGraph, where, readSource };
+  return { repos, filesOf, absOf, refFiles, scopeFiles, tierFiles, holdsTier, tsAvailable, tsFor, getGraph, where, readSource, sourceOf };
+}
+
+/** A source file whose lines and Shapes are computed on first use, then kept. */
+function lazySource(repo, rel, abs, text, parseText) {
+  let lines = null;
+  let shapes = null;
+  return {
+    repo, rel, abs, text,
+    get lines() { return (lines ??= text.split(/\r\n|\r|\n/)); },
+    get shapes() { return (shapes ??= parseText()); },
+  };
 }
 
 function readPackageName(root) {

@@ -33,7 +33,6 @@
 //   passed through once; when the base has no contract file (the change introduces it) or the
 //   head cannot be read, nothing (run() reports the head).
 // - S1.expand-contract: each removal again, when the change adds any route key or schema entry.
-import { shapesOf } from "../lib/js-shapes.mjs";
 import { isSourceFile } from "../lib/files.mjs";
 import { redact } from "../lib/secrets.mjs";
 import { routesOf, normalisePath, normaliseMethod, unverified, lineText } from "./s1-routes.mjs";
@@ -135,10 +134,10 @@ function findHandlers(ctx, basePath) {
   const infoOf = (repo, rel) => {
     const k = `${repo.id}\u0000${rel}`;
     if (infos.has(k)) return infos.get(k);
-    const text = st.readSource(repo, rel);
+    const src = st.sourceOf(repo, rel);
     let info = null;
-    if (text !== null) {
-      const shapes = shapesOf(text, st.tsFor(repo));
+    if (src !== null) {
+      const shapes = src.shapes;
       const routers = new Map();
       const apps = new Map();
       for (const a of shapes.assigns) {
@@ -147,7 +146,7 @@ function findHandlers(ctx, basePath) {
         if (ROUTER_CALLEES.has(callee)) routers.set(a.target[0], a.line);
         else if (callee === "express") apps.set(a.target[0], a.line);
       }
-      info = { repo, rel, abs: st.absOf(repo, rel), shapes, routers, apps, lines: text.split(/\r\n|\r|\n/) };
+      info = { repo, rel, abs: src.abs, shapes, routers, apps, lines: src.lines };
       if (shapes.partial) partials.push(info);
     }
     infos.set(k, info);
@@ -356,15 +355,9 @@ export function run(ctx) {
   const found = findHandlers(ctx, routes.basePath);
   const results = [...routes.unverified, ...found.unverified];
 
-  const linesOf = new Map();
   const evidence = (repoId, file, line) => {
-    const k = `${repoId}\u0000${file}`;
-    if (!linesOf.has(k)) {
-      const repo = st.repos.find((r) => r.id === repoId);
-      const text = repo ? st.readSource(repo, file) : null;
-      linesOf.set(k, text === null ? [] : text.split(/\r\n|\r|\n/));
-    }
-    return lineText(linesOf.get(k), line);
+    const repo = st.repos.find((r) => r.id === repoId);
+    return lineText((repo ? st.sourceOf(repo, file)?.lines : null) ?? [], line);
   };
   const at = (x) => ({ repo: x.repo, file: x.file, line: x.line, evidence: evidence(x.repo, x.file, x.line), match: redact(x.key) });
   const fail = (reason, x) => ({ id: ID, status: "FAIL", reason: redact(reason), ...at(x) });

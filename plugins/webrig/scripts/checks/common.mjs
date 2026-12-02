@@ -1,6 +1,5 @@
 // Helpers shared by the check modules. Node 22+, no dependencies. Not a check module, and it
 // imports no check module (so no import cycle can form).
-import { shapesOf } from "../lib/js-shapes.mjs";
 import { isSourceFile } from "../lib/files.mjs";
 import { redact } from "../lib/secrets.mjs";
 
@@ -57,22 +56,11 @@ export function literal(e) {
 }
 
 /**
- * Reads files once per run: { repo, rel, abs, shapes, lines } or null when unreadable.
- * Files are read only through the scan state's secret gate.
+ * Reads files once per scan state: { repo, rel, abs, shapes, lines } or null when unreadable
+ * (st.sourceOf, whose Shapes every check shares). Files are read only through the secret gate.
  * @param {object} st scan state
  */
-export function reader(st) {
-  const cache = new Map();
-  return (repo, rel) => {
-    const k = `${repo.id}\u0000${rel}`;
-    if (!cache.has(k)) {
-      const text = st.readSource(repo, rel);
-      cache.set(k, text === null ? null
-        : { repo, rel, abs: st.absOf(repo, rel), shapes: shapesOf(text, st.tsFor(repo)), lines: text.split(/\r\n|\r|\n/) });
-    }
-    return cache.get(k);
-  };
-}
+export const reader = (st) => st.sourceOf;
 
 /** The UNVERIFIED (candidate) of part `id` for a file that cannot be read, or whose reading stopped early. */
 export function fileDoubt(id, repo, rel, partial, what) {
@@ -85,9 +73,10 @@ export function fileDoubt(id, repo, rel, partial, what) {
 /**
  * Runs `each(info)` over the source files of `scope` (Map repoId -> Set rel), in repo order,
  * pushing into `out` a fileDoubt of part `id` for an unreadable or partial file. True when a
- * source file was in scope.
+ * source file was in scope. With `partial` false, Shapes are not read for the partial doubt, so a
+ * check that needs only lines never parses a file.
  */
-export function eachFile(st, read, scope, id, what, out, each) {
+export function eachFile(st, read, scope, id, what, out, each, { partial = true } = {}) {
   let examined = false;
   for (const repo of st.repos) {
     for (const rel of scope.get(repo.id) ?? []) {
@@ -96,7 +85,7 @@ export function eachFile(st, read, scope, id, what, out, each) {
       const info = read(repo, rel);
       if (!info) { out.push(fileDoubt(id, repo, rel, false, what)); continue; }
       each(info);
-      if (info.shapes.partial) out.push(fileDoubt(id, repo, rel, true, what));
+      if (partial && info.shapes.partial) out.push(fileDoubt(id, repo, rel, true, what));
     }
   }
   return examined;

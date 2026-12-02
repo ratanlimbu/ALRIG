@@ -256,8 +256,9 @@ test("Review Focus 4: a secret file inside contract.path is never read and never
   ]) {
     const ctx = ctxOf(t, files, contract);
     const asked = [];
-    const readSource = ctx.st.readSource;
-    ctx.st = { ...ctx.st, readSource: (repo, rel) => { asked.push(rel); return readSource(repo, rel); } };
+    const { readSource, sourceOf } = ctx.st;
+    ctx.st = { ...ctx.st, readSource: (repo, rel) => { asked.push(rel); return readSource(repo, rel); },
+      sourceOf: (repo, rel) => { asked.push(rel); return sourceOf(repo, rel); } };
     const out = routesOf(ctx);
     assert.ok(!asked.some((rel) => rel.includes("appsettings")), `${contract.path}: ${asked.join(", ")}`);
     const json = JSON.stringify({ ...out, schema: out.schema ? [...out.schema] : null });

@@ -10,7 +10,6 @@
 // - schema: for `openapi` only, "<Schema>.<prop>" and "<Schema>.<prop>=<enum value>" from
 //   components.schemas and Swagger 2 definitions ($ref is not followed); else null.
 // Files are read only through the scan state's secret-gated lists (ctx.st).
-import { shapesOf } from "../lib/js-shapes.mjs";
 import { readYamlLite } from "../lib/yaml-lite.mjs";
 import { isSourceFile } from "../lib/files.mjs";
 import { toPosix, defaultCaseInsensitive } from "../lib/glob.mjs";
@@ -112,14 +111,13 @@ export function routesOf(ctx) {
   let found = false;
   for (const rel of files) {
     const at = { repo: ref.repo.id, file: rel };
-    const text = ctx.st.readSource(ref.repo, rel);
-    if (text === null) {
+    const src = ctx.st.sourceOf(ref.repo, rel);
+    if (src === null) {
       out.unverified.push(unverified("UNVERIFIED (candidate): this contract file cannot be read, so its routes are not read; check that it is smaller than 2 MB.",
         { ...at, match: `${ref.repo.id}:${rel}` }));
       continue;
     }
-    const shapes = shapesOf(text, ctx.st.tsFor(ref.repo));
-    const lines = text.split(/\r\n|\r|\n/);
+    const { shapes, lines } = src;
     found = (style === "route-calls" ? readCalls(shapes, name, at, lines, out) : readTable(shapes, name, at, lines, out)) || found;
     if (shapes.partial) {
       out.unverified.push(unverified("UNVERIFIED (candidate): reading this file stopped early, so routes after that point may be missing; reduce the nesting depth of the file.",
