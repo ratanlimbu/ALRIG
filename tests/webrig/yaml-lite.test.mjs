@@ -80,6 +80,11 @@ test("comments start at line start or after whitespace, never inside quotes or w
   );
 });
 
+test("an escaped '' followed by # inside single quotes is not a comment", () => {
+  assert.deepEqual(ok("a: 'it''s # x'\n"), { a: "it's # x" });
+  assert.deepEqual(ok("x: {a: 'q''r # s'}\n"), { x: { a: "q'r # s" } });
+});
+
 test("block sequences: scalars, nested mappings, nested sequences, same-indent under a key", () => {
   assert.deepEqual(
     ok("list:\n- a\n- b: 1\n  c: 2\n-\n  - x\n  - y\n- - p\n  - q\nafter: 1\n"),

@@ -37,6 +37,7 @@ function stripComment(s) {
     const prev = i === 0 ? " " : s[i - 1];
     if (quote) {
       if (quote === '"' && c === "\\") i++;
+      else if (c === quote && quote === "'" && s[i + 1] === "'") i++;
       else if (c === quote) quote = "";
     } else if ((c === '"' || c === "'") && /[\s[{,]/.test(prev)) {
       quote = c;
