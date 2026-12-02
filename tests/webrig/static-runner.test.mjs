@@ -320,8 +320,9 @@ test("--checks S1 lists each unbuilt S1 part as skipped and skips invariants unl
   assert.equal(byId(both.out, "invariant.redis-iface").length, 1);
   const plain = run(p.profilePath);
   assert.equal(plain.out.results.filter((x) => /^S\d\./.test(x.id)).length, 0);
-  // The default run takes every registered part: S1.handlers reads the contract tier, which no repo profiles.
-  assert.deepEqual(plain.out.skipped, [{ id: "S1.handlers", reason: "S1.handlers does not apply because no repo profiles the contract tier." }]);
+  // The default run takes every registered part: the S1 parts read the contract tier, which no repo profiles.
+  assert.deepEqual(plain.out.skipped, ["S1.handlers", "S1.legacy", "S1.breaking", "S1.expand-contract"]
+    .map((id) => ({ id, reason: `${id} does not apply because no repo profiles the contract tier.` })));
 });
 
 test("--checks S1 on the integration shape exits 0 and lists the S1 parts as skipped", (t) => {
@@ -651,4 +652,58 @@ test("S1: a sibling api repo that is not checked out makes a route with no handl
   const s1 = byId(r.out, "S1.handlers");
   assert.deepEqual(s1.map((x) => [x.status, x.repo, x.file, x.line]), [["UNVERIFIED", "web", "src/contract.ts", 2]]);
   assert.match(s1[0].reason, /^UNVERIFIED \(sibling not paired\): .*repo api is not checked out; check it out or pass --ref api=<branch>/);
+});
+
+/** One repo "api" holding the contract and api tiers: GET /a and GET /b and a legacy file on main, then a feature branch. */
+function contractProject(t) {
+  const api = join(tempDir("wr-run-", t), "api");
+  const table = (...paths) => `export const routes = [\n${paths.map((p) => `  { method: "GET", path: "${p}" },`).join("\n")}\n];\n`;
+  const profile = { schemaVersion: 1, shape: "spa-api", repos: [{ id: "api", path: ".", tiers: ["contract", "api"] }],
+    contract: { path: "api:src/contract.ts", style: "route-table", routesExport: "routes" },
+    legacy: [{ id: "fabrikam-v1", paths: ["api:src/legacy/**"], status: "migrating" }],
+    invariants: [], forbidden: [], ci: { format: "json" } };
+  initRepo(api, { ...IGNORE, ".claude/webrig.json": JSON.stringify(profile, null, 2), "src/contract.ts": table("/a", "/b"),
+    "src/legacy/x.ts": "export const a = 1;\nexport const b = 2;\nexport const c = 3;\n" });
+  git(api, "checkout", "-q", "-b", "feature");
+  return { api, table, profilePath: join(api, ".claude", "webrig.json") };
+}
+
+test("S1 diff parts: a renamed route and a legacy edit are new UNVERIFIED (needs spec) in diff mode; audit has none of them", (t) => {
+  const p = contractProject(t);
+  writeTree(p.api, { "src/contract.ts": p.table("/a", "/b2"), "src/legacy/x.ts": "export const a = 1;\nexport const b = 22;\nexport const c = 3;\n" });
+  commitAll(p.api, "rename a route and edit a legacy file");
+  const diff = run(p.profilePath);
+  assert.equal(diff.code, 0, diff.stderr);
+  const parts = (out) => out.results.filter((x) => ["S1.legacy", "S1.breaking", "S1.expand-contract"].includes(x.id));
+  assert.deepEqual(parts(diff.out).map((x) => [x.id, x.status, x.file, x.line, x.evidence, x.new]), [
+    ["S1.legacy", "UNVERIFIED", "src/legacy/x.ts", 2, "export const b = 22;", true],
+    ["S1.breaking", "UNVERIFIED", "src/contract.ts", null, "GET /b", true],
+    ["S1.expand-contract", "UNVERIFIED", "src/contract.ts", null, "GET /b", true],
+  ]);
+  for (const x of parts(diff.out)) assert.match(x.reason, /^UNVERIFIED \(needs spec\): /);
+  const audit = run(p.profilePath, ["--mode", "audit"]);
+  assert.equal(audit.code, 0, audit.stderr);
+  assert.deepEqual(parts(audit.out), []);
+});
+
+test("diff mode: each tree's scan state is the same object for its run and for runDiff", async (t) => {
+  const { main } = await import(pathToFileURL(RUNNER).href);
+  const { MODULES } = await import(pathToFileURL(join(PLUGIN, "scripts", "checks", "index.mjs")).href);
+  const p = contractProject(t);
+  writeTree(p.api, { "src/contract.ts": p.table("/a") });
+  commitAll(p.api, "remove a route");
+  const runs = [];
+  let diffSeen = null;
+  const stub = { CHECK: { id: "S3", parts: [{ id: "S3.render", tiers: [], diffOnly: false }, { id: "S3.message-text", tiers: [], diffOnly: true }] },
+    run: (c) => { runs.push(c.st); return []; },
+    runDiff: (head, base) => { diffSeen = { head: head.st, base: base.st }; return []; } };
+  MODULES.push(stub);
+  t.after(() => MODULES.splice(MODULES.indexOf(stub), 1));
+  const code = await main(["--profile", p.profilePath, "--out", join(tempDir("wr-out-", t), "r.json")]);
+  assert.equal(code, 0);
+  assert.equal(runs.length, 2);
+  assert.notEqual(runs[0], runs[1]);
+  assert.equal(runs[0].repos[0].root, p.api);
+  assert.equal(diffSeen.head, runs[0]);
+  assert.equal(diffSeen.base, runs[1]);
 });
