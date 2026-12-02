@@ -31,7 +31,7 @@
     }
   },
   "evidence": {
-    "/architecture/adrDir": "Directory named adr holding 1 file named NNNN-*.md",
+    "/architecture/adrDir": "Directory named adr holding 2 files named NNNN-*.md",
     "/architecture/sources/0": "File name mentions architecture, decisions or ADR",
     "/commands/app": "package.json scripts lint, test, typecheck; lockfile package-lock.json",
     "/contract/path": "Directory named contract",

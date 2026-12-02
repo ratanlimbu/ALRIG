@@ -3,6 +3,36 @@
 Versions follow the `version` field in `plugins/alrig/.claude-plugin/plugin.json`. Claude Code
 offers an update only when that field changes, so every release bumps it.
 
+## webrig: Unreleased — v0.2a
+
+The static parts of S1, S3, S4 and S5 and the register extractor. They run in the static runner,
+in CI, with no Claude and no tokens. The plugin version stays 0.1.0 until v0.2 is complete.
+
+- **Static check parts**:
+  - S1: `S1.handlers` (contract routes against Express-style handlers through mounted routers),
+    and the diff-only `S1.legacy`, `S1.breaking` and `S1.expand-contract`;
+  - S3: `S3.message-text` and `S3.render`;
+  - S4: `S4.isolation`, `S4.spa` and `S4.binding`;
+  - S5: `S5.interface` and `S5.contract-tests`.
+- **Register extractor** (`lib/registers.mjs`) and its CLI (`scripts/registers.mjs --profile
+  <path>`): ids, titles and status from Markdown and HTML architecture sources and ADR folders.
+  Detection uses it too.
+- **`skipped`** in JSON and SARIF output: parts the shape excludes, parts that read a tier no repo
+  profiles, and parts not built yet, each with its reason. They are not results.
+- **Profile keys** `contract.basePath` and `errors.codesExport`.
+- **Source shapes backed by TypeScript**: the checks read the project's own TypeScript compiler
+  when its `node_modules` has one; without it, a dependency-free token recogniser gives the same
+  shapes, except in a few listed cases. OpenAPI YAML is read by a restricted reader, and a construct it refuses is `UNVERIFIED`.
+- **v0.1 carry-overs**: a `call-ban` with an empty `bannedIn` is `UNVERIFIED` instead of
+  disappearing; the write guard applies `secrets.files` even when `repos` is malformed; a guard
+  notice is attached to a block from the same call, and each guard keeps its own notice key;
+  several reasons are one sentence each, with no doubled period; on Windows the read guard also
+  judges a Grep root in its Windows form; a `spa-direct` fixture.
+- The `platform` and `spa-api` fixtures run every built part end to end; the `web-review` skill
+  reports `skipped`.
+- Known deviation, unchanged: a lockfile change between base and head does not yet turn
+  dependency-dependent findings UNVERIFIED (DESIGN.md section 17).
+
 ## webrig 0.1.0 — unreleased
 
 A second plugin, `webrig`, in this marketplace: profile, guards and static checks for the web, API

@@ -229,8 +229,45 @@ a separate plugin from ALRIG, with its own profile, and a dependency-free Node 2
 | `/webrig:check [range] [--ci]` | The static checks over a diff: new failures first, then what is unverified. With `--ci` it prints the runner's output and exit code unchanged. Never writes. |
 | `/webrig:audit` | Every static finding in the workspace, grouped by id, as a baseline. Never writes, never adds to `accepted`. |
 
-The judged parts, the S1 to S9 lenses and `review` arrive in v0.2. A clean v0.1 result is a clean
-static result, not a full review.
+The judged parts and `review` arrive in v0.2, S2 in v0.3 and S6 to S9 in v0.4. A clean result is a
+clean static result, not a full review.
+
+### Static check parts (unreleased, v0.2a)
+
+The static runner also runs the static parts of S1, S3, S4 and S5. Diff-only parts report nothing
+in `audit`. A part the shape excludes, or one that reads a tier no repo profiles, is listed in the
+output's `skipped` field with its reason; it is not a result.
+
+| Part | What it checks |
+|---|---|
+| `S1.handlers` | Each contract route has an Express-style handler under `contract.handlersPath`, through the routers mounted with `use()`, and each handler has a route. |
+| `S1.legacy` | Diff only: a change that edits or deletes a file under a `legacy` path is `UNVERIFIED (needs spec)`. |
+| `S1.breaking` | Diff only: a removed route, and for OpenAPI a removed schema property or enum value, is `UNVERIFIED (needs spec)`. |
+| `S1.expand-contract` | Diff only: a removal in a change that also adds a route or schema entry is `UNVERIFIED (needs spec)`. |
+| `S3.message-text` | API error handling does not compare or match `.message` text. |
+| `S3.render` | Every error code under `errors.codesPath` appears under `errors.renderPath`; an error body with a code and no correlation id is a candidate. |
+| `S4.spa` | A `localStorage` or `sessionStorage` write that may hold a token is a candidate. |
+| `S4.isolation` | Each key passed to an `identity.keyedCalls` call is built from an identifier of every `identity.isolationKey` part, as `identity.isolationIdentifiers` lists them; a fixed-string key fails. |
+| `S4.binding` | Tenant binding under `identity.bindingPath` that reads the `email`, `preferred_username` or `upn` claim is a candidate. |
+| `S5.interface` | No package of a `sharedState.backends` backend is imported outside the directory of `sharedState.interface`. |
+| `S5.contract-tests` | `commands.<repo>.test` with the `sharedState.contractTests` path passes. |
+
+Two profile keys are new (see [`docs/webrig/PROFILE.md`](docs/webrig/PROFILE.md)):
+
+| Key | Source | Default | Meaning |
+|---|---|---|---|
+| `contract.basePath` | detected | `null` | Prefix removed from handler paths before they are matched to routes, such as `/api`; with `null`, the OpenAPI `servers[0].url` path is used. |
+| `errors.codesExport` | asked | `null` | Name of the export under `errors.codesPath` that holds the API error codes, such as `ErrorCodes`; with `null`, the render check is `UNVERIFIED`. |
+
+Known limits (v0.2a static parts):
+
+- S1: `route()` chains, path-prefix arrays, re-exported routers and Koa routers are not recognised.
+- S1: `app.use(PREFIX, router)` with an imported or computed `PREFIX` is read as a mount with no prefix.
+- S3: codes rendered only as JSX text or JSX attribute strings are not seen.
+- S4: a token stored under a plain string key is caught only when the stored value's identifier looks like a token.
+- S4: a re-exported store module is not followed.
+- S5: type-only imports of a backend package count as imports.
+- S5: the contract-test path is appended to the test command unquoted, so quote paths with spaces in the profile.
 
 ### What it guarantees
 

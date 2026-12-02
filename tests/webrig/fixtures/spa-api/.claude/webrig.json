@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "shape": "spa-api",
+  "level": "product",
+  "workspaceRoot": ".",
+  "repos": [
+    {
+      "id": "app",
+      "path": ".",
+      "tiers": ["spa", "contract", "api"],
+      "tierPaths": { "spa": "apps/web", "contract": "packages/contract", "api": "apps/api" }
+    }
+  ],
+  "architecture": {
+    "sources": [],
+    "adrDir": "app:docs/adr",
+    "registers": {}
+  },
+  "contract": {
+    "path": "app:packages/contract",
+    "style": "openapi",
+    "handlersPath": ["app:apps/api/src/routes/**"],
+    "basePath": "/api"
+  },
+  "errors": {
+    "mapPath": "app:apps/api/src/errors.ts",
+    "codesPath": "app:packages/contract/errors.ts",
+    "codesExport": "ErrorCodes",
+    "renderPath": "app:apps/web/src/errors.ts"
+  },
+  "identity": {
+    "isolationKey": ["tenant"],
+    "isolationIdentifiers": { "tenant": ["tenantId"] },
+    "keyedCalls": [ { "module": "app:apps/api/src/cache.ts", "methods": ["get", "set"], "keyArg": 0 } ],
+    "bindingPath": "app:apps/api/src/auth.ts"
+  },
+  "commands": {
+    "app": { "typecheck": "npm run typecheck", "lint": "npm run lint", "test": "npm run test" }
+  },
+  "invariants": [],
+  "forbidden": [],
+  "ci": { "format": "json" }
+}

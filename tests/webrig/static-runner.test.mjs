@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
-import { tempDir, writeTree, initRepo, commitAll, runNode, PLUGIN } from "./helpers.mjs";
+import { createRequire } from "node:module";
+import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, appendFileSync, symlinkSync } from "node:fs";
+import { tempDir, writeTree, initRepo, commitAll, runNode, materialise, PLUGIN } from "./helpers.mjs";
 import { PART_IDS } from "../../plugins/webrig/scripts/lib/part-ids.mjs";
 
 const RUNNER = join(PLUGIN, "scripts", "static-runner.mjs");
@@ -755,4 +756,144 @@ test("S1 diff parts with the contract tier unheld: one existing UNVERIFIED (tier
   assert.equal(audit.code, 0, audit.stderr);
   assert.deepEqual(parts.flatMap((id) => byId(audit.out, id)), []);
   assert.deepEqual(byId(audit.out, "S1.handlers").map((x) => x.status), ["UNVERIFIED"]);
+});
+
+// ---------------------------------------------------------------- the platform and spa-api fixtures end to end
+
+const platformProfile = (root) => join(root, "contoso-api", ".claude", "webrig.json");
+// secrets.scan depends on whether gitleaks is installed, so the multisets leave it out.
+const idStatus = (out) => out.results.filter((x) => x.id !== "secrets.scan").map((x) => `${x.id} ${x.status}`).sort();
+const located = (results) => results.filter((x) => /^S\d\./.test(x.id) && x.status !== "PASS")
+  .map((x) => [x.id, x.status, x.repo, x.file, x.line]);
+const FIXED_IDS = ["secrets.scan", "profile.missing-key", "profile.stale", "profile.changed", "runner.no-base", "runner.no-typescript"];
+
+// Hand-listed from the platform fixture: contoso-api is the profile's repo, and contoso-web holds the contract.
+const PLATFORM_AUDIT = [
+  // No repo has TypeScript installed.
+  "runner.no-typescript UNVERIFIED",
+  // POST /orders has no handler; the DELETE handler has no route, and web is at its default branch tip.
+  "S1.handlers FAIL", "S1.handlers UNVERIFIED",
+  // The error map compares err.message with a string.
+  "S3.message-text FAIL",
+  // INVOICE_LOCKED is not rendered; the 404 body has no correlation id.
+  "S3.render FAIL", "S3.render UNVERIFIED",
+  // An access token is written to sessionStorage.
+  "S4.spa UNVERIFIED",
+  // The invoices cache key leaves out companyId.
+  "S4.isolation FAIL",
+  // Tenant binding reads claims.email.
+  "S4.binding UNVERIFIED",
+  // The cleanup job imports redis outside src/shared-state.
+  "S5.interface FAIL",
+  // The contract test script exits 0.
+  "S5.contract-tests PASS",
+].sort();
+
+const PLATFORM_LOCATED = [
+  ["S1.handlers", "FAIL", "web", "src/contract/routes.ts", 12],
+  ["S1.handlers", "UNVERIFIED", "api", "src/routes/customers.ts", 17],
+  ["S3.message-text", "FAIL", "api", "src/errors/map.ts", 6],
+  ["S3.render", "FAIL", "web", "src/contract/errors.ts", 4],
+  ["S3.render", "UNVERIFIED", "api", "src/errors/map.ts", 7],
+  ["S4.spa", "UNVERIFIED", "web", "src/auth/session.ts", 3],
+  ["S4.isolation", "FAIL", "api", "src/routes/customers.ts", 14],
+  ["S4.binding", "UNVERIFIED", "api", "src/auth/scope.ts", 11],
+  ["S5.interface", "FAIL", "api", "src/jobs/cleanup.ts", 1],
+];
+
+test("platform audit: the hand-listed id/status multiset, each part at its fixture line; exit 1", (t) => {
+  const root = materialise("platform", t);
+  const r = run(platformProfile(root), ["--mode", "audit", "--format", "json"]);
+  assert.equal(r.code, 1, r.stderr);
+  assert.deepEqual(idStatus(r.out), PLATFORM_AUDIT);
+  assert.deepEqual(located(r.out.results), PLATFORM_LOCATED);
+  assert.deepEqual(r.out.skipped, []);
+  assert.equal(r.out.results.filter((x) => x.id === "secrets.scan" && x.status === "FAIL").length, 0);
+  const reason = (id, status) => r.out.results.find((x) => x.id === id && x.status === status).reason;
+  assert.equal(reason("S1.handlers", "FAIL"), "Route POST /orders in the contract has no handler; add the handler or remove the route.");
+  assert.match(reason("S1.handlers", "UNVERIFIED"),
+    /^UNVERIFIED \(sibling not paired\): handler DELETE \/customers\/:param has no route in the contract, .*--ref web=<branch>/);
+  assert.equal(reason("S3.render", "FAIL"), "Error code INVOICE_LOCKED is not rendered by the SPA; add it to web:src/errors/** or map it to a rendered code.");
+  assert.equal(reason("S4.isolation", "FAIL"), "Cache key does not include company; build it from the isolation identifiers.");
+  for (const id of ["S3.render", "S4.spa", "S4.binding"]) assert.match(reason(id, "UNVERIFIED"), /^UNVERIFIED \(candidate\): /);
+});
+
+test("platform audit as SARIF: every ruleId is a part id or a fixed id", (t) => {
+  const root = materialise("platform", t);
+  const r = runNode(RUNNER, ["--profile", platformProfile(root), "--mode", "audit", "--format", "sarif"]);
+  assert.equal(r.code, 1, r.stderr);
+  const ids = JSON.parse(r.stdout).runs[0].results.map((x) => x.ruleId);
+  for (const id of ids) assert.ok(PART_IDS.includes(id) || FIXED_IDS.includes(id), id);
+  for (const part of ["S1.handlers", "S3.render", "S4.isolation", "S5.interface"]) assert.ok(ids.includes(part), part);
+});
+
+test("platform diff: a contract route added without a handler is the one new FAIL, in S1.handlers; exit 1", (t) => {
+  const root = materialise("platform", t);
+  const web = join(root, "contoso-web");
+  git(web, "checkout", "-q", "-b", "feature");
+  appendFileSync(join(web, "src", "contract", "routes.ts"), "export const cancelOrder = defineRoute({ method: \"DELETE\", path: \"/orders/:id\" });\n");
+  commitAll(web, "add a route without a handler");
+  const r = run(platformProfile(root), ["--format", "json"]);
+  assert.equal(r.code, 1, r.stderr);
+  assert.equal(r.out.mode, "diff");
+  assert.deepEqual(r.out.results.filter((x) => x.status === "FAIL" && x.new).map((x) => [x.id, x.repo, x.file, x.line, x.reason]),
+    [["S1.handlers", "web", "src/contract/routes.ts", 13, "Route DELETE /orders/:param in the contract has no handler; add the handler or remove the route."]]);
+});
+
+test("platform --checks S2 gives the v0.3 placeholders and no S2 result", (t) => {
+  const root = materialise("platform", t);
+  const r = run(platformProfile(root), ["--mode", "audit", "--checks", "S2", "--format", "json"]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(r.out.skipped, PART_IDS.filter((id) => id.startsWith("S2.")).map((id) => ({ id, reason: "S2 arrives in WEBRIG v0.3." })));
+  assert.deepEqual(r.out.results.filter((x) => /^S\d\./.test(x.id)), []);
+});
+
+/** A typescript package directory: from the repository root, or WEBRIG_TEST_TYPESCRIPT_DIR. */
+function typescriptDir() {
+  if (process.env.WEBRIG_TEST_TYPESCRIPT_DIR) return process.env.WEBRIG_TEST_TYPESCRIPT_DIR;
+  try {
+    return join(createRequire(join(process.cwd(), "package.json")).resolve("typescript/package.json"), "..");
+  } catch {
+    return null;
+  }
+}
+
+test("platform: with TypeScript in api and web, the check results are the same", { skip: typescriptDir() ? false : "typescript is not installed" }, async (t) => {
+  const { checkContext, pairedRepos } = await import(pathToFileURL(RUNNER).href);
+  const { openWorkspace, loadProfile } = await import(pathToFileURL(join(PLUGIN, "scripts", "lib", "profile.mjs")).href);
+  const { runChecks } = await import(pathToFileURL(join(PLUGIN, "scripts", "checks", "index.mjs")).href);
+  const root = materialise("platform", t);
+  const ws = openWorkspace(platformProfile(root), loadProfile(platformProfile(root)).profile);
+  const repos = ["contoso-api", "contoso-web"].map((d) => join(root, d));
+  for (const repo of repos) appendFileSync(join(repo, ".git", "info", "exclude"), "node_modules/\n");
+  const checks = () => {
+    const ctx = checkContext(ws, pairedRepos(ws, "api", {}));
+    return { ctx, results: runChecks(ctx, { audit: true }).results };
+  };
+  const plain = checks();
+  for (const repo of repos) {
+    mkdirSync(join(repo, "node_modules"), { recursive: true });
+    symlinkSync(typescriptDir(), join(repo, "node_modules", "typescript"), "junction");
+  }
+  const typed = checks();
+  for (const id of ["api", "web"]) assert.ok(typed.ctx.st.tsFor(typed.ctx.st.repos.find((x) => x.id === id)), `typescript loads in ${id}`);
+  assert.deepEqual(typed.results, plain.results);
+  assert.deepEqual(located(typed.results), PLATFORM_LOCATED);
+});
+
+test("spa-api audit: S5 is skipped for the shape, and every other built part passes; exit 0", (t) => {
+  const root = materialise("spa-api", t);
+  const profilePath = join(root, ".claude", "webrig.json");
+  const r = run(profilePath, ["--mode", "audit", "--format", "json"]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(r.out.skipped, ["S5.interface", "S5.contract-tests"].map((id) => ({ id, reason: "S5 does not apply to the spa-api shape." })));
+  assert.deepEqual(idStatus(r.out), [
+    "runner.no-typescript UNVERIFIED",
+    "S1.handlers PASS", "S3.message-text PASS", "S3.render PASS",
+    "S4.spa PASS", "S4.isolation PASS", "S4.binding PASS",
+  ].sort());
+  // The ADR folder is the decisions register.
+  const reg = runNode(join(PLUGIN, "scripts", "registers.mjs"), ["--profile", profilePath]);
+  assert.equal(reg.code, 0, reg.stderr);
+  assert.deepEqual(JSON.parse(reg.stdout).registers.decisions.map((e) => [e.id, e.status]), [["ADR-0001", "accepted"], ["ADR-0002", "accepted"]]);
 });
