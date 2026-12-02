@@ -194,8 +194,18 @@ export function findSecrets(text) {
   return matchRanges(String(text)).map(({ id, index }) => ({ id, index }));
 }
 
-/** Replace every secret match with [redacted]; overlapping matches merge into one. */
+// The user and password of a `scheme://user:pass@host` URL; scheme and host stay.
+const URL_USERINFO = /(?<=\b[A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/?#@:]*:[^\s@]+(?=@)/g;
+
+/**
+ * Replace every secret match with [redacted]; overlapping matches merge into one. The
+ * credentials of a `scheme://user:pass@host` URL are replaced too.
+ */
 export function redact(text) {
+  return redactPatterns(text).replace(URL_USERINFO, "[redacted]");
+}
+
+function redactPatterns(text) {
   const s = String(text);
   let out = "";
   let pos = 0;

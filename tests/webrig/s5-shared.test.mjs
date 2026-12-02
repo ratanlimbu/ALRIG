@@ -6,6 +6,8 @@ import { openWorkspace } from "../../plugins/webrig/scripts/lib/profile.mjs";
 import { scanState } from "../../plugins/webrig/scripts/lib/scan-state.mjs";
 import { MODULES, runChecks } from "../../plugins/webrig/scripts/checks/index.mjs";
 import * as S5 from "../../plugins/webrig/scripts/checks/s5-shared.mjs";
+import { toJson, toSarif } from "../../plugins/webrig/scripts/lib/output.mjs";
+import { assignFingerprints } from "../../plugins/webrig/scripts/lib/fingerprint.mjs";
 
 const { run } = S5;
 
@@ -166,7 +168,7 @@ test("a failing contract-tests command is a FAIL at the ref, with the command's 
   const results = of(run(ctxOf(t, { commands: { api: { test: FAILING } } })), "S5.contract-tests");
   assert.deepEqual(results.map(brief), [["S5.contract-tests", "FAIL", "api", "src/shared-state/store.test.ts", null]]);
   assert.equal(results[0].match, "api:src/shared-state/store.test.ts");
-  assert.equal(results[0].reason, "The command exits 1.");
+  assert.equal(results[0].reason, "Contract tests failed: The command exits 1; fix the failing tests and run again.");
 });
 
 test("the test path is appended to the command as written in the ref", (t) => {
@@ -185,6 +187,17 @@ test("a failing command's output is redacted", (t) => {
   assert.equal(results[0].status, "FAIL");
   assert.ok(!results[0].reason.includes(key));
   assert.match(results[0].reason, /\[redacted\]/);
+});
+
+test("a failing command's backend URL keeps scheme and host, and its password reaches neither JSON nor SARIF", (t) => {
+  const password = "s3cr" + "etpw";
+  const url = "redis://user:" + password + "@cache.contoso.example:6379";
+  const cmd = `node -e "console.error('connect ECONNREFUSED ${url}'); process.exit(1)"`;
+  const results = assignFingerprints(of(run(ctxOf(t, { commands: { api: { test: cmd } } })), "S5.contract-tests"));
+  assert.equal(results[0].reason, "Contract tests failed: connect ECONNREFUSED redis://[redacted]@cache.contoso.example:6379; fix the failing tests and run again.");
+  for (const text of [toJson({ mode: "audit", bases: {}, results }), toSarif({ results, profileRel: ".claude/webrig.json" })]) {
+    assert.ok(!text.includes(password));
+  }
 });
 
 test("a missing commands.<repo>.test or contractTests is UNVERIFIED (needs spec) naming the key", (t) => {

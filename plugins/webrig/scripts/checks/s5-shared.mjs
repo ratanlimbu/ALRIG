@@ -16,7 +16,8 @@
 //   not judged, and other repos still are.
 // - S5.contract-tests: runs commands.<repoId>.test + " " + the ref's path, as written, once, in the
 //   repo of sharedState.contractTests, through runProjectCommand. Exit 0 is a PASS; else a FAIL at the
-//   ref (file the ref's path, no line) with the command's reason, which is redacted. No contractTests or
+//   ref (file the ref's path, no line), "Contract tests failed: <the command's reason, redacted and
+//   clipped>; fix the failing tests and run again." No contractTests or
 //   no test command gives an UNVERIFIED (needs spec) naming the key.
 // Each part gives one location-less PASS when it examined something and found nothing else.
 import { redact } from "../lib/secrets.mjs";
@@ -134,7 +135,8 @@ function contractTests(ctx) {
   const run = runProjectCommand(ref.repo, `${command} ${path}`);
   const at = { repo: ref.repo.id, file: path, line: null, match: redact(shared.contractTests) };
   if (run.ok) return [result(CONTRACT, "PASS", "The shared-state contract tests pass.", { match: at.match })];
-  return [result(CONTRACT, "FAIL", run.reason, at)];
+  // run.reason is the command's last output line, redacted and clipped.
+  return [result(CONTRACT, "FAIL", `Contract tests failed: ${run.reason.replace(/\.$/, "")}; fix the failing tests and run again.`, at)];
 }
 
 /**
