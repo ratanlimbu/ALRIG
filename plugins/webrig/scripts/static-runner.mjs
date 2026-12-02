@@ -17,8 +17,9 @@ import {
 import { classify, classifyAudit } from "./lib/classify.mjs";
 import { assignFingerprints } from "./lib/fingerprint.mjs";
 import { toJson, toSarif, exitCode } from "./lib/output.mjs";
-import { PART_IDS } from "./lib/part-ids.mjs";
 import { toPosix } from "./lib/glob.mjs";
+import { scanState } from "./lib/scan-state.mjs";
+import { runChecks, runDiffChecks } from "./checks/index.mjs";
 import { checkFreshness } from "./freshness.mjs";
 import { runInvariants } from "./invariants.mjs";
 import { runSecretScan } from "./secret-scan.mjs";
@@ -58,30 +59,38 @@ function canonical(v) {
   return JSON.stringify(sort(v)) ?? "undefined";
 }
 
+/** `ws` with `rules` applied over its profile, so the same rules govern every consumer. */
+const effective = (ws, rules) => ({ ...ws, profile: { ...ws.profile, ...rules } });
+
 /**
- * Freshness, invariants and the secret scan over `ws`, with `rules` applied over its profile so
- * the same rules govern every consumer. `opts.checks` narrows the run (section 17): invariants
- * then run only with `opts.invariants`, and each named check that v0.1 lacks gives one
- * location-less UNVERIFIED per part id.
+ * The context the checks run with (checks/index.mjs). `paired` says whether a sibling repo is
+ * checked out at a paired branch; every repo counts as paired until pairing is resolved.
+ * @param {Workspace} ws with the rules applied
+ * @param {(repoId: string) => boolean} [paired]
+ */
+export const checkContext = (ws, paired = () => true) => ({ ws, st: scanState(ws), paired });
+
+/**
+ * Freshness, invariants, the secret scan and the registered check parts over `ws`, with `rules`
+ * applied over its profile. `opts.checks` narrows the run (section 17): invariants then run only
+ * with `opts.invariants`, and parts of the named checks that are not built yet are listed in
+ * `skipped`. Parts the shape excludes are listed in `skipped` too.
  * @param {Workspace} ws
  * @param {object} rules the RULE_KEYS values to apply
- * @param {{ invariants?: boolean, checks?: string[]|null }} [opts]
- * @returns {Result[]} with fingerprints assigned
+ * @param {{ invariants?: boolean, checks?: string[]|null, paired?: (repoId: string) => boolean }} [opts]
+ * @returns {{ results: Result[], skipped: { id: string, reason: string }[] }} results with fingerprints assigned
  */
 export function collect(ws, rules, opts = {}) {
-  const eff = { ...ws, profile: { ...ws.profile, ...rules } };
+  const eff = effective(ws, rules);
   const checks = opts.checks ?? null;
   const results = [...checkFreshness(eff).results];
   if (checks === null || opts.invariants === true) {
     results.push(...runInvariants(eff, { invariants: eff.profile.invariants, forbidden: eff.profile.forbidden }));
   }
   results.push(...runSecretScan(eff));
-  for (const check of checks ?? []) {
-    for (const id of PART_IDS.filter((p) => p.startsWith(`${check}.`))) {
-      results.push(locationless(id, "UNVERIFIED", `${check} arrives in WEBRIG v0.2.`));
-    }
-  }
-  return assignFingerprints(results);
+  const checked = runChecks(checkContext(eff, opts.paired), { checks });
+  results.push(...checked.results);
+  return { results: assignFingerprints(results), skipped: checked.skipped };
 }
 
 // ---------------------------------------------------------------- arguments
@@ -309,15 +318,15 @@ function run(values, temp) {
       profileRel: toPosix(relative(own ? ws.profileRepoRoot : ws.runtimeWorkspaceRoot, profilePath)) };
   };
 
-  const finish = (ws, mode, bases, results, rules, mustFail = false) => {
+  const finish = (ws, mode, bases, results, skipped, rules, mustFail = false) => {
     const ci = isObj(rules.ci) ? rules.ci : {};
     const format = values.format ?? ci.format ?? "sarif";
     if (!["json", "sarif"].includes(format)) {
       throw new RunnerError(`ci.format in the profile is ${JSON.stringify(format)}; set it to json or sarif, or pass --format.`);
     }
     const text = format === "json"
-      ? toJson({ mode, bases, results })
-      : toSarif({ results, ...sarifAnchors(ws), accepted: acceptedList(rules) });
+      ? toJson({ mode, bases, results, skipped })
+      : toSarif({ results, ...sarifAnchors(ws), accepted: acceptedList(rules), skipped });
     writeReport(text, values.out);
     const code = exitCode(results, { failOn: ci.failOn ?? "new", failOnUnverified: ci.failOnUnverified === true }, mode);
     return mustFail ? Math.max(code, 1) : code;
@@ -326,7 +335,8 @@ function run(values, temp) {
   if (values.mode === "audit") {
     const headWs = openWorkspace(profilePath, head.profile, { repoOverrides: headRootsOf(natural) });
     const rules = rulesOf(head.profile);
-    return finish(headWs, "audit", {}, classifyAudit(collect(headWs, rules, narrow), acceptedSet(rules)), rules);
+    const { results, skipped } = collect(headWs, rules, narrow);
+    return finish(headWs, "audit", {}, classifyAudit(results, acceptedSet(rules)), skipped, rules);
   }
 
   // Diff: the base of each existing repo, materialised as a detached worktree.
@@ -418,8 +428,16 @@ function run(values, temp) {
   }
   const notTopResults = [...notTop].map(([id, reason]) => locationless("profile.stale", "UNVERIFIED", reason, id));
 
-  const headResults = [...noBaseResults, ...notTopResults, ...changedResults, ...collect(headWs, rules, narrow)];
+  const collected = collect(headWs, rules, narrow);
+  const headResults = [...noBaseResults, ...notTopResults, ...changedResults, ...collected.results];
   const compared = Object.keys(baseRoots).filter(inHead);
+  const renames = new Map();
+  const changed = new Map();
+  for (const id of compared) {
+    const root = headWs.repos.find((r) => r.id === id).root;
+    renames.set(id, renamesSince(root, bases[id]));
+    changed.set(id, changedLines(root, bases[id]));
+  }
   let baseResults = [];
   if (compared.length) {
     const opened = openWorkspace(profilePath, scope, { repoOverrides: { ...pairs.repo, ...baseRoots } });
@@ -430,16 +448,13 @@ function run(values, temp) {
       // A repo without a base is not compared: its findings all count as new.
       repos: opened.repos.map((r) => (compared.includes(r.id) ? r : { ...r, exists: false })),
     };
-    baseResults = collect(baseWs, rules, narrow);
+    baseResults = collect(baseWs, rules, narrow).results;
+    // Diff-only parts compare the head with the base; their findings join the head results only.
+    const diffOnly = runDiffChecks(checkContext(effective(headWs, rules)), checkContext(effective(baseWs, rules)),
+      { changed, renames }, { checks: narrow.checks });
+    headResults.push(...assignFingerprints(diffOnly.results));
   }
 
-  const renames = new Map();
-  const changed = new Map();
-  for (const id of compared) {
-    const root = headWs.repos.find((r) => r.id === id).root;
-    renames.set(id, renamesSince(root, bases[id]));
-    changed.set(id, changedLines(root, bases[id]));
-  }
   const results = classify(headResults, baseResults, { renames, changed, acceptedFingerprints: acceptedSet(rules) })
     .map((r) => {
       // Never waived by the accepted list: one changes that list, the other leaves it unchecked.
@@ -455,7 +470,7 @@ function run(values, temp) {
       return { ...r, new: true };
     });
   const shownBases = Object.fromEntries(compared.map((id) => [id, bases[id]]));
-  return finish(headWs, "diff", shownBases, results, rules, profileNoBase !== null);
+  return finish(headWs, "diff", shownBases, results, collected.skipped, rules, profileNoBase !== null);
 }
 
 /**

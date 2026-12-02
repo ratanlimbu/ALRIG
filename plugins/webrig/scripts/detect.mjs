@@ -42,6 +42,7 @@ const MISSING_WHY = {
   "signoff.owners": "A change in the sign-off scope needs a named person to sign it off.",
   invariants: "State each rule with a source id, or none.",
   "contract.style": "The contract check reads routes in this style; without it, its route parts are unverified.",
+  "errors.codesExport": "Name the export that holds the API error codes.",
   "identity.keyedCalls": "The isolation check reads cache and shared-state keys only in the calls listed here.",
   "observability.personalDataFields": "Logs and telemetry are checked for these personal data fields.",
 };
@@ -597,6 +598,7 @@ export function detect(dir, opts = {}) {
     "signoff.owners": "your git identity",
     invariants: [],
     "contract.style": routeCalls ? "route-calls" : openapi ? "openapi" : null,
+    "errors.codesExport": null,
     "identity.keyedCalls": [],
     "observability.personalDataFields": ["email", "name", "phone"],
   };

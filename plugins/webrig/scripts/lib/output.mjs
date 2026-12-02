@@ -10,9 +10,9 @@ const cleanEvidence = (e) => (e == null ? null : redact(e));
 
 /**
  * JSON report (DESIGN section 17).
- * @param {{ mode: string, bases: Record<string,string>, results: Result[] }} p
+ * @param {{ mode: string, bases: Record<string,string>, results: Result[], skipped?: { id: string, reason: string }[] }} p
  */
-export function toJson({ mode, bases, results }) {
+export function toJson({ mode, bases, results, skipped = [] }) {
   return JSON.stringify({
     schemaVersion: 1,
     mode,
@@ -29,6 +29,7 @@ export function toJson({ mode, bases, results }) {
       new: x.new === true,
       accepted: x.accepted === true,
     })),
+    skipped: skipped.map((x) => ({ id: x.id, reason: x.reason })),
   }, null, 2);
 }
 
@@ -36,11 +37,12 @@ export function toJson({ mode, bases, results }) {
  * SARIF 2.1.0 report with one run. Locations in the primary repo (the profile's own) are plain
  * repo-relative paths, which code scanning resolves against the checkout; locations in another
  * repo carry that repo's id as uriBaseId, described in originalUriBaseIds. A result with no
- * location points at the profile file, `profileRel`, in the primary form.
+ * location points at the profile file, `profileRel`, in the primary form. Parts not run are listed
+ * in runs[0].properties.skipped.
  * @param {{ results: Result[], profileRel: string, primaryRepo?: string|null,
- *   accepted?: { fingerprint: string, reason?: string }[] }} p
+ *   accepted?: { fingerprint: string, reason?: string }[], skipped?: { id: string, reason: string }[] }} p
  */
-export function toSarif({ results, profileRel, primaryRepo = null, accepted = [] }) {
+export function toSarif({ results, profileRel, primaryRepo = null, accepted = [], skipped = [] }) {
   const reasons = new Map(accepted.map((a) => [a.fingerprint, a.reason]));
   const rules = [];
   const seen = new Set();
@@ -76,7 +78,8 @@ export function toSarif({ results, profileRel, primaryRepo = null, accepted = []
     $schema: SARIF_SCHEMA,
     version: "2.1.0",
     runs: [{ tool: { driver: { name: "webrig", rules } },
-      ...(Object.keys(baseIds).length ? { originalUriBaseIds: baseIds } : {}), results: out }],
+      ...(Object.keys(baseIds).length ? { originalUriBaseIds: baseIds } : {}), results: out,
+      properties: { skipped: skipped.map((x) => ({ id: x.id, reason: x.reason })) } }],
   }, null, 2);
 }
 

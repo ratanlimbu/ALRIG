@@ -39,6 +39,24 @@ function collectRefs(profile) {
     if (s && typeof s.path === "string") refsOf(s.path, `architecture.sources[${i}].path`, out);
   });
   if (typeof profile.specs?.dir === "string") refsOf(profile.specs.dir, "specs.dir", out);
+  // The keys the v0.2 checks read.
+  const keyed = [
+    ["contract", ["path", "handlersPath"]],
+    ["errors", ["mapPath", "codesPath", "renderPath"]],
+    ["identity", ["bindingPath"]],
+    ["sharedState", ["interface", "contractTests"]],
+  ];
+  for (const [group, keys] of keyed) {
+    const g = profile[group];
+    if (!g || typeof g !== "object") continue;
+    for (const k of keys) if (g[k] !== undefined && g[k] !== null) refsOf(g[k], `${group}.${k}`, out);
+  }
+  (Array.isArray(profile.identity?.keyedCalls) ? profile.identity.keyedCalls : []).forEach((c, i) => {
+    if (c && typeof c.module === "string") refsOf(c.module, `identity.keyedCalls[${i}].module`, out);
+  });
+  (Array.isArray(profile.legacy) ? profile.legacy : []).forEach((l, i) => {
+    if (l && l.paths !== undefined && l.paths !== null) refsOf(l.paths, `legacy[${i}].paths`, out);
+  });
   return out;
 }
 

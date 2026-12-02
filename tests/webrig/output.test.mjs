@@ -9,7 +9,8 @@ const r = (over) => ({
 
 test("toJson has exactly the documented keys, in order", () => {
   const out = JSON.parse(toJson({ mode: "diff", bases: { api: "abc" }, results: [r({})] }));
-  assert.deepEqual(Object.keys(out), ["schemaVersion", "mode", "bases", "results"]);
+  assert.deepEqual(Object.keys(out), ["schemaVersion", "mode", "bases", "results", "skipped"]);
+  assert.deepEqual(out.skipped, []);
   assert.equal(out.schemaVersion, 1);
   assert.deepEqual(Object.keys(out.results[0]),
     ["id", "status", "reason", "repo", "file", "line", "fingerprint", "evidence", "new", "accepted"]);
@@ -22,6 +23,15 @@ test("toSarif header and rules", () => {
   assert.equal(s.runs.length, 1);
   assert.equal(s.runs[0].tool.driver.name, "webrig");
   assert.deepEqual(s.runs[0].tool.driver.rules, [{ id: "S4.isolation" }, { id: "S5.x" }]);
+});
+
+test("skipped follows results in JSON and is runs[0].properties.skipped in SARIF", () => {
+  const skipped = [{ id: "S5.interface", reason: "S5 does not apply to the spa-api shape." }];
+  const out = JSON.parse(toJson({ mode: "audit", bases: {}, results: [r({})], skipped }));
+  assert.deepEqual(Object.keys(out), ["schemaVersion", "mode", "bases", "results", "skipped"]);
+  assert.deepEqual(out.skipped, skipped);
+  const s = JSON.parse(toSarif({ results: [r({})], profileRel: ".claude/webrig.json", skipped }));
+  assert.deepEqual(s.runs[0].properties.skipped, skipped);
 });
 
 const run0 = (results, extra = {}) => JSON.parse(toSarif({ results, profileRel: ".claude/webrig.json", primaryRepo: "api", ...extra })).runs[0];

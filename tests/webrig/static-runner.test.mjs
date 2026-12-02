@@ -307,23 +307,33 @@ test("a value given to --invariants exits 2 with its own message", (t) => {
   assert.equal(r.stderr.trim(), "Option --invariants does not take a value; remove \"=…\" and run again.");
 });
 
-test("--checks S1 gives five v0.2 placeholders and skips invariants unless --invariants", (t) => {
+test("--checks S1 lists each unbuilt S1 part as skipped and skips invariants unless --invariants", (t) => {
   const p = project(t);
   const r = run(p.profilePath, ["--checks", "S1"]);
   assert.equal(r.code, 0, r.stderr);
-  const s1 = r.out.results.filter((x) => x.id.startsWith("S1."));
-  assert.equal(s1.length, 5);
-  assert.deepEqual(s1.map((x) => x.id), PART_IDS.filter((id) => id.startsWith("S1.")));
-  for (const x of s1) {
-    assert.equal(x.status, "UNVERIFIED");
-    assert.equal(x.reason, "S1 arrives in WEBRIG v0.2.");
-    assert.equal(x.file, null);
-  }
+  assert.equal(r.out.results.filter((x) => x.id.startsWith("S1.")).length, 0);
+  const s1 = PART_IDS.filter((id) => id.startsWith("S1."));
+  assert.deepEqual(r.out.skipped.map((x) => x.id), s1);
+  assert.equal(r.out.skipped.find((x) => x.id === "S1.schemas").reason, "S1.schemas is judged and arrives with review in WEBRIG v0.2.");
   assert.equal(byId(r.out, "invariant.redis-iface").length, 0);
   const both = run(p.profilePath, ["--checks", "S1", "--invariants"]);
   assert.equal(byId(both.out, "invariant.redis-iface").length, 1);
   const plain = run(p.profilePath);
   assert.equal(plain.out.results.filter((x) => /^S\d\./.test(x.id)).length, 0);
+  assert.deepEqual(plain.out.skipped, []);
+});
+
+test("--checks S1 on the integration shape exits 0 and lists the S1 parts as skipped", (t) => {
+  const p = project(t);
+  writeProfile(p.api, { ...p.profile, shape: "integration" });
+  commitAll(p.api, "integration shape");
+  for (const mode of ["diff", "audit"]) {
+    const r = run(p.profilePath, ["--checks", "S1", "--mode", mode]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(r.out.skipped, PART_IDS.filter((id) => id.startsWith("S1."))
+      .map((id) => ({ id, reason: "S1 does not apply to the integration shape." })));
+    assert.equal(r.out.results.filter((x) => x.id.startsWith("S1.")).length, 0);
+  }
 });
 
 test("an unknown check name or option exits 2", (t) => {
@@ -428,7 +438,7 @@ test("secrets.files applies to a repo's base worktree in diff mode", async (t) =
   git(web, "worktree", "add", "-q", "--detach", tree, "main");
   t.after(() => { try { git(web, "worktree", "remove", "--force", tree); } catch { /* removed with the temp directory */ } });
   const baseWs = openWorkspace(p.profilePath, p.profile, { repoOverrides: { web: tree } });
-  const results = collect(baseWs, p.profile).filter((x) => x.id !== "secrets.scan");
+  const results = collect(baseWs, p.profile).results.filter((x) => x.id !== "secrets.scan");
   assert.deepEqual(results.filter((x) => x.id === "forbidden.no-dyn" && x.file === PROD), []);
   for (const text of [toJson({ mode: "diff", bases: {}, results }), toSarif({ results, profileRel: ".claude/webrig.json" })]) {
     assert.ok(!text.includes(LEAK));

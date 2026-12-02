@@ -1,0 +1,141 @@
+// Check registry: which check parts run for the profiled shape and tiers (DESIGN.md 5.2, 6.1, 6.3).
+// Node 22+, no dependencies.
+//
+// A check module (scripts/checks/<name>.mjs) is listed in MODULES and exports:
+//
+//   export const CHECK = { id: "S1", parts: [ { id: "S1.handlers", tiers: ["contract", "api"], diffOnly: false } ] };
+//   export function run(ctx) /* → Result[] */;               // ctx = { ws, st, paired: (repoId) => boolean }
+//   export function runDiff(head, base, diff) /* → Result[] */; // optional; head/base are ctx; diff = { changed, renames }
+//
+// - `parts[].id` is a section 6.3 part id (lib/part-ids.mjs). `tiers` lists the tiers the part
+//   reads; each entry must be held, and an entry "api|worker" is held when at least one of them is.
+// - `run` reports the parts with `diffOnly: false`; `runDiff` the parts with `diffOnly: true`
+//   (they compare head and base, and emit nothing in audit). The registry calls a module only when
+//   one of its parts may run, and drops the results of its parts that may not.
+// - Result ids are part ids, or the v0.1 fixed ids of lib/part-ids.mjs.
+// - Every result carries `match`, the matched text, so its fingerprint stays stable when lines
+//   move; the shortened line stays in `evidence`, passed through redact().
+// - Read files only through `ctx.st` (the scan state's secret-gated file lists).
+// - Treat Shapes as read-only: the scan state, its import graph and the Shapes read from files
+//   are shared by every check in the run.
+import { PART_IDS } from "../lib/part-ids.mjs";
+
+/** Registered check modules, in check order. */
+export const MODULES = [];
+
+const ALL = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"];
+
+/** Section 5.2, "Checks that apply", per shape. `custom`, `null` and any other shape apply every check. */
+export const APPLIES = {
+  "spa-direct": ["S1", "S2", "S3", "S4", "S9"],
+  "spa-api": ["S1", "S2", "S3", "S4", "S7", "S8", "S9"],
+  integration: ["S2", "S3", "S4", "S5", "S7", "S8", "S9"],
+  "multi-tenant": ["S1", "S2", "S3", "S4", "S5", "S7", "S8", "S9"],
+  platform: ALL,
+  custom: ALL,
+};
+
+/** Judged parts of S1, S3, S4 and S5, which arrive with review. */
+const JUDGED = new Set([
+  "S1.schemas", "S3.refusals", "S4.api-token", "S4.outbound",
+  "S5.atomic", "S5.idempotency", "S5.leader", "S5.queues", "S5.delta-sync", "S5.webhooks", "S5.fail-closed", "S5.revocation",
+]);
+
+const checkOf = (partId) => partId.slice(0, partId.indexOf("."));
+
+/** The reason given for a part that is not built yet. */
+export function PLACEHOLDER(partId) {
+  const check = checkOf(partId);
+  if (check === "S2") return "S2 arrives in WEBRIG v0.3.";
+  if (partId === "S3.code-drift") return "S3.code-drift arrives in WEBRIG v0.3.";
+  if (["S6", "S7", "S8", "S9"].includes(check)) return `${check} arrives in WEBRIG v0.4.`;
+  if (JUDGED.has(partId)) return `${partId} is judged and arrives with review in WEBRIG v0.2.`;
+  return `${partId} arrives in WEBRIG v0.2.`;
+}
+
+/** Why the shape excludes a check, or null when it applies. */
+function shapeReason(check, profile) {
+  const shape = profile.shape;
+  if (typeof shape === "string" && Object.hasOwn(APPLIES, shape) && !APPLIES[shape].includes(check)) {
+    return `${check} does not apply to the ${shape} shape.`;
+  }
+  if (shape === "spa-direct" && check === "S1" && !(typeof profile.contract?.path === "string" && profile.contract.path !== "")) {
+    return "S1 does not apply to the spa-direct shape without contract.path; set contract.path to run it.";
+  }
+  return null;
+}
+
+const tierText = (entry) => entry.split("|").join(" or ");
+
+/**
+ * Sorts the parts in scope into those that run, results for listed tiers no repo holds, and
+ * skipped parts. In scope: every registered part with `checks` null, else every part of the
+ * named checks, built or not.
+ */
+function plan(ctx, checks, modules) {
+  const profile = ctx.ws.profile ?? {};
+  const registered = new Map();
+  for (const mod of modules) for (const part of mod.CHECK.parts) registered.set(part.id, part);
+  const inScope = checks === null
+    ? PART_IDS.filter((id) => registered.has(id))
+    : PART_IDS.filter((id) => checks.includes(checkOf(id)));
+  const runnable = new Set();
+  const results = [];
+  const skipped = [];
+  for (const id of inScope) {
+    const excluded = shapeReason(checkOf(id), profile);
+    if (excluded) { skipped.push({ id, reason: excluded }); continue; }
+    const part = registered.get(id);
+    if (!part) { skipped.push({ id, reason: PLACEHOLDER(id) }); continue; }
+    const missing = (part.tiers ?? []).filter((entry) => !entry.split("|").some((tier) => ctx.st.holdsTier(tier)));
+    if (!missing.length) { runnable.add(id); continue; }
+    const named = missing.map(tierText).join(" and ");
+    const many = missing.length > 1;
+    if (profile.shape === "custom") {
+      // Section 6.1: for custom, the listed tiers are the profiled ones, so the part is excluded.
+      skipped.push({ id, reason: `${id} needs the ${named} tier${many ? "s" : ""}, which the custom shape does not profile.` });
+      continue;
+    }
+    results.push({ id, status: "UNVERIFIED", repo: null, file: null, line: null, evidence: null,
+      reason: `UNVERIFIED (tier missing): ${id} needs the ${named} tier${many ? "s" : ""}, which no profiled repo holds; add ${many ? "them" : "it"} to a repo's tiers or tierPaths.` });
+  }
+  return { runnable, results, skipped };
+}
+
+/** Results of each module with a runnable part of the given kind, minus results of its parts that may not run. */
+function invoke(modules, runnable, diffOnly, call) {
+  const out = [];
+  for (const mod of modules) {
+    const parts = mod.CHECK.parts;
+    const allowed = new Set(parts.filter((p) => (p.diffOnly === true) === diffOnly && runnable.has(p.id)).map((p) => p.id));
+    if (!allowed.size) continue;
+    const own = new Set(parts.map((p) => p.id));
+    for (const r of call(mod) ?? []) if (!own.has(r.id) || allowed.has(r.id)) out.push(r);
+  }
+  return out;
+}
+
+/**
+ * Runs the parts in scope that are not diff-only.
+ * @param {{ ws: object, st: object, paired: (repoId: string) => boolean }} ctx
+ * @param {{ checks?: string[]|null, modules?: object[] }} [opts]
+ * @returns {{ results: object[], skipped: { id: string, reason: string }[] }}
+ */
+export function runChecks(ctx, { checks = null, modules = MODULES } = {}) {
+  const p = plan(ctx, checks, modules);
+  return { results: [...p.results, ...invoke(modules, p.runnable, false, (mod) => mod.run(ctx))], skipped: p.skipped };
+}
+
+/**
+ * Runs the diff-only parts in scope, comparing `head` with `base`. Tier results and skipped parts
+ * are the same as runChecks gives for `head`; only the module results are new.
+ * @param {object} head ctx of the head
+ * @param {object} base ctx of the base
+ * @param {{ changed: Map<string, unknown>, renames: Map<string, unknown> }} diff
+ * @param {{ checks?: string[]|null, modules?: object[] }} [opts]
+ */
+export function runDiffChecks(head, base, diff, { checks = null, modules = MODULES } = {}) {
+  const p = plan(head, checks, modules);
+  const results = invoke(modules, p.runnable, true, (mod) => (typeof mod.runDiff === "function" ? mod.runDiff(head, base, diff) : []));
+  return { results, skipped: p.skipped };
+}

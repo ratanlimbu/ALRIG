@@ -33,6 +33,29 @@ test("a stale call-ban client gives profile.stale; a planned one does not", (t) 
   assert.match(results[0].reason, /Run \/webrig:scan/);
 });
 
+test("a contract.handlersPath ref that matches no file gives profile.stale", (t) => {
+  const ws = workspace(t, { api: { "src/modules/a.ts": "export {};\n" } }, {
+    contract: { path: "api:src/modules", handlersPath: ["api:src/modules/**/*.ts", "api:src/routes/**/*.ts"] },
+  });
+  const { results } = checkFreshness(ws);
+  assert.deepEqual(results.map((x) => [x.id, x.repo, x.evidence]), [["profile.stale", "api", "contract.handlersPath[1]"]]);
+});
+
+test("the v0.2 check keys are checked for freshness", (t) => {
+  const ws = workspace(t, { api: { "src/a.ts": "export {};\n" } }, {
+    contract: { path: "api:src/gone-contract" },
+    errors: { mapPath: "api:src/gone-map.ts", codesPath: "api:src/gone-codes", renderPath: "api:src/gone-render" },
+    identity: { keyedCalls: [{ module: "api:src/gone-store.ts", methods: ["get"], keyArg: 0 }], bindingPath: ["api:src/gone-bind/**"] },
+    sharedState: { interface: "api:src/gone-iface.ts", contractTests: "api:src/gone.test.ts" },
+    legacy: [{ id: "old", paths: ["api:src/gone-legacy/**"] }],
+  });
+  assert.deepEqual(checkFreshness(ws).results.map((x) => x.evidence).sort(), [
+    "contract.path", "errors.codesPath", "errors.mapPath", "errors.renderPath",
+    "identity.bindingPath[0]", "identity.keyedCalls[0].module", "legacy[0].paths[0]",
+    "sharedState.contractTests", "sharedState.interface",
+  ]);
+});
+
 test("a newer schema version is fatal with no results", (t) => {
   const ws = workspace(t, { api: { "a.ts": "x\n" } }, { schemaVersion: 2 });
   const r = checkFreshness(ws);

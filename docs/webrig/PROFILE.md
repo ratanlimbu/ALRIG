@@ -62,11 +62,13 @@ Contoso example: `{ "id": "no-bc-from-browser", "source": "D4", "kind": "pattern
 | `contract.path` | detected | `null` | Folder of the shared contract, such as `web:src/contract`. |
 | `contract.style` | detected | `null` | `openapi`, `route-calls` or `route-table`; anything else makes the route parts `UNVERIFIED`. |
 | `contract.routeFunction`, `routesExport`, `sharedBy`, `handlersPath`, `responseValidation`, `compatibilityWindow` | asked | `null` | Details of how routes are declared and shared; `handlersPath` is a list of globs where handlers live. |
+| `contract.basePath` | detected | `null` | Prefix removed from handler paths before they are matched to routes, such as `/api`; with `null`, the OpenAPI `servers[0].url` path is used. |
 | `bc.apps` | asked | `[]` | Each `{ repo, role, apiGroups, surface, minSupported, capabilityProbe }`; `role` is `data-plane`, `control-plane`, `partner` or `bc-standard`. |
 | `bc.clientPath`, `bc.rowTypesPath` | asked | `null` | The module that calls Business Central, and the typed rows drift is compared against. |
 | `bc.retryOwner`, `bc.bulkhead`, `bc.apiVersions` | asked | `null`, `null`, `["v2.0"]` | `retryOwner` is `client`, `caller` or `queue`. |
 | `partners` | detected | `[]` | Non-Business Central systems the product calls, each `{ id, name, surface }`. |
 | `errors.mapPath`, `codesPath`, `renderPath`, `defaultCode`, `wordingRules` | asked | `null` | Where the error map, codes and user-facing wording live. |
+| `errors.codesExport` | asked | `null` | Name of the export under `errors.codesPath` that holds the API error codes, such as `ErrorCodes`; with `null`, the render check is `UNVERIFIED`. |
 | `errors.alCodeSource`, `alCodePattern`, `alCodesFrom` | asked | `null` | How AL error codes reach the API (`odata-error.code` or `message-prefix`) and where to read them. |
 
 ## Identity, state and switches
