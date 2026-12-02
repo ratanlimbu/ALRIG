@@ -120,6 +120,8 @@ function plan(ctx, checks, modules) {
     }
     const missing = entries.filter((entry) => !entry.split("|").some((tier) => ctx.st.holdsTier(tier)));
     if (!missing.length) { runnable.add(id); continue; }
+    // A diff-only part emits nothing outside a diff, a missing tier included (design spec section 8, call 2).
+    if (part.diffOnly === true) continue;
     const named = missing.map(tierText).join(" and ");
     const many = missing.length > 1;
     results.push({ id, status: "UNVERIFIED", repo: null, file: null, line: null, evidence: null,

@@ -449,14 +449,36 @@ test("runDiff: under openapi a removed enum value is S1.breaking; a value added 
   assert.deepEqual(replaced.map((r) => [r.id, r.match]), [["S1.breaking", "User.status=closed"], ["S1.expand-contract", "User.status=closed"]]);
 });
 
-test("runDiff: under openapi a removed property is S1.breaking with its values; an addition to another schema is no replacement", (t) => {
+test("runDiff: under openapi a removed property is S1.breaking with its values; a property added to any schema makes each S1.expand-contract too", (t) => {
   const doc = (user, order) => JSON.stringify({ openapi: "3.0.0", paths: { "/users": { get: {} } },
     components: { schemas: { User: { properties: user }, Order: { properties: order } } } });
   const base = diffCtx(t, { "openapi.json": doc({ id: {}, status: { enum: ["open"] } }, { id: {} }) }, { contract: OPENAPI });
-  const head = diffCtx(t, { "openapi.json": doc({ id: {} }, { id: {}, total: {} }) }, { contract: OPENAPI });
-  const results = runDiff(head, base, diffOf());
-  assert.deepEqual(results.map((r) => [r.id, r.match]), [["S1.breaking", "User.status"], ["S1.breaking", "User.status=open"]]);
-  assert.match(results[0].reason, /^UNVERIFIED \(needs spec\): this change removes schema property User\.status; /);
+  const removed = runDiff(diffCtx(t, { "openapi.json": doc({ id: {} }, { id: {} }) }, { contract: OPENAPI }), base, diffOf());
+  assert.deepEqual(removed.map((r) => [r.id, r.match]), [["S1.breaking", "User.status"], ["S1.breaking", "User.status=open"]]);
+  assert.match(removed[0].reason, /^UNVERIFIED \(needs spec\): this change removes schema property User\.status; /);
+  const elsewhere = runDiff(diffCtx(t, { "openapi.json": doc({ id: {} }, { id: {}, total: {} }) }, { contract: OPENAPI }), base, diffOf());
+  assert.deepEqual(elsewhere.map((r) => [r.id, r.match]), [
+    ["S1.breaking", "User.status"], ["S1.breaking", "User.status=open"],
+    ["S1.expand-contract", "User.status"], ["S1.expand-contract", "User.status=open"],
+  ]);
+});
+
+/** An OpenAPI document with a GET on each of `paths` and a User schema whose status property has `values` as its enum. */
+const openapiPaths = (values, paths) => JSON.stringify({ openapi: "3.0.0", paths: Object.fromEntries(paths.map((p) => [p, { get: {} }])),
+  components: { schemas: { User: { properties: { status: { enum: values } } } } } });
+
+test("runDiff: under openapi a route added in the same change makes a removed enum value S1.expand-contract", (t) => {
+  const base = diffCtx(t, { "openapi.json": openapiPaths(["open", "closed"], ["/users"]) }, { contract: OPENAPI });
+  const head = diffCtx(t, { "openapi.json": openapiPaths(["open"], ["/users", "/users/archive"]) }, { contract: OPENAPI });
+  assert.deepEqual(runDiff(head, base, diffOf()).map((r) => [r.id, r.match]),
+    [["S1.breaking", "User.status=closed"], ["S1.expand-contract", "User.status=closed"]]);
+});
+
+test("runDiff: a route removed while only an enum value is added is S1.expand-contract too", (t) => {
+  const base = diffCtx(t, { "openapi.json": openapiPaths(["open"], ["/users", "/old"]) }, { contract: OPENAPI });
+  const head = diffCtx(t, { "openapi.json": openapiPaths(["open", "archived"], ["/users"]) }, { contract: OPENAPI });
+  assert.deepEqual(runDiff(head, base, diffOf()).map((r) => [r.id, r.match]),
+    [["S1.breaking", "GET /old"], ["S1.expand-contract", "GET /old"]]);
 });
 
 test("runDiff: the contract file renamed at the head locates removals at the head path", (t) => {
@@ -487,4 +509,16 @@ test("runDiff: a changed file under a legacy path whose status is not removed is
   assert.deepEqual(runDiff(diffCtx(t, files, legacy("removed")), base, diff), []);
   // A file that is wholly new is located at its first line.
   assert.deepEqual(runDiff(head, base, diffOf({ api: { "src/legacy/x.ts": null } })).map((r) => r.line), [1]);
+});
+
+test("runDiff: a legacy file at the base, deleted at the head and not renamed, is S1.legacy with line null", (t) => {
+  const legacy = { legacy: [{ id: "contoso-old-routes", paths: ["api:src/legacy/**"], status: "migrating" }] };
+  const contract = { "src/contract.ts": table(["GET", "/a"]) };
+  const base = diffCtx(t, { ...contract, "src/legacy/x.ts": "export const a = 1;\n", "src/legacy/y.ts": "export const y = 1;\n" }, legacy);
+  const head = diffCtx(t, { ...contract, "src/legacy/kept.ts": "export const y = 1;\n" }, legacy);
+  const results = runDiff(head, base, diffOf({}, { api: { "src/legacy/y.ts": "src/legacy/kept.ts" } }));
+  assert.deepEqual(results.map(row), [["S1.legacy", "UNVERIFIED", "api", "src/legacy/x.ts", null, null, "contoso-old-routes src/legacy/x.ts"]]);
+  assert.equal(results[0].reason, "UNVERIFIED (needs spec): this change edits legacy surface contoso-old-routes; a spec must say the legacy route may change.");
+  const removed = { legacy: [{ ...legacy.legacy[0], status: "removed" }] };
+  assert.deepEqual(runDiff(diffCtx(t, contract, removed), base, diffOf()), []);
 });

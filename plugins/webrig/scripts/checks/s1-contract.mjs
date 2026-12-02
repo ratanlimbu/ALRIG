@@ -22,14 +22,13 @@
 //
 // runDiff(head, base, { changed, renames }) gives the diff-only parts, all UNVERIFIED (needs spec)
 // in v0.2a because no spec exists (runDiff is never called in audit):
-// - S1.legacy: one per changed file under a legacy[].paths ref whose status is not "removed", at
-//   the file's first changed line.
+// - S1.legacy: one per file under a legacy[].paths ref whose status is not "removed" that the
+//   change edits (at its first changed line) or deletes without a rename (line null).
 // - S1.breaking: one per route key at the base and not at the head, and for openapi one per
 //   removed schema entry, at the base contract file mapped through renames, line null. When the
 //   base contract cannot be read (no route and an UNVERIFIED), its UNVERIFIED is passed through
 //   once; when the head cannot be read, nothing (run() reports it).
-// - S1.expand-contract: each removal again, when the change adds a route key, or for a schema
-//   removal an entry under the same schema.
+// - S1.expand-contract: each removal again, when the change adds any route key or schema entry.
 import { shapesOf } from "../lib/js-shapes.mjs";
 import { isSourceFile } from "../lib/files.mjs";
 import { redact } from "../lib/secrets.mjs";
@@ -431,25 +430,40 @@ const atHead = (renames, repo, file) => (file === null ? null : renames?.get(rep
 /** The first changed line of a file: 1 when it is wholly changed (`null`), null when lines were only deleted. */
 const firstChanged = (lines) => (lines === null ? 1 : [...lines].reduce((a, n) => (a === null || n < a ? n : a), null));
 
-/** S1.legacy: one per changed file under a legacy[].paths ref whose status is not "removed". */
-function legacyResults(head, changed) {
+/**
+ * S1.legacy: one per file under a legacy[].paths ref whose status is not "removed" that the change
+ * edits (at its first changed line) or deletes (present at the base, absent at the head and not
+ * renamed; line null). Deleting legacy surface edits it.
+ */
+function legacyResults(head, base, { changed, renames } = {}) {
   const out = [];
   const seen = new Set();
+  const push = (entry, repoId, rel, line, evidence) => {
+    const k = `${entry.id}\u0000${repoId}\u0000${rel}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(diffResult("S1.legacy", `UNVERIFIED (needs spec): this change edits legacy surface ${entry.id}; a spec must say the legacy route may change.`,
+      { repo: repoId, file: rel, line, evidence, match: redact(`${entry.id} ${rel}`) }));
+  };
   const legacy = Array.isArray(head.ws.profile?.legacy) ? head.ws.profile.legacy : [];
   for (const entry of legacy) {
     if (!isObj(entry) || !isStr(entry.id) || entry.status === "removed" || !Array.isArray(entry.paths)) continue;
     for (const path of entry.paths.filter(isStr)) {
       const ref = head.st.refFiles(path);
       const lines = ref?.repo ? changed?.get(ref.repo.id) : undefined;
-      if (!lines) continue;
-      for (const rel of ref.files) {
-        const k = `${entry.id}\u0000${ref.repo.id}\u0000${rel}`;
-        if (!lines.has(rel) || seen.has(k)) continue;
-        seen.add(k);
+      for (const rel of lines ? ref.files : []) {
+        if (!lines.has(rel)) continue;
         const line = firstChanged(lines.get(rel));
         const text = head.st.readSource(ref.repo, rel);
-        out.push(diffResult("S1.legacy", `UNVERIFIED (needs spec): this change edits legacy surface ${entry.id}; a spec must say the legacy route may change.`,
-          { repo: ref.repo.id, file: rel, line, evidence: lineText(text === null ? [] : text.split(/\r\n|\r|\n/), line), match: redact(`${entry.id} ${rel}`) }));
+        push(entry, ref.repo.id, rel, line, lineText(text === null ? [] : text.split(/\r\n|\r|\n/), line));
+      }
+      // Deleted: in the base tree's file list, not in the head's, and not renamed.
+      const was = base?.st.refFiles(path);
+      const headRepo = was?.repo ? head.st.repos.find((r) => r.id === was.repo.id) : undefined;
+      if (!headRepo) continue;
+      const now = new Set(head.st.filesOf(headRepo));
+      for (const rel of was.files) {
+        if (!now.has(rel) && !renames?.get(headRepo.id)?.has(rel)) push(entry, headRepo.id, rel, null, null);
       }
     }
   }
@@ -466,28 +480,29 @@ function schemaFile(base, routes) {
   return { repo: ref?.repo?.id ?? null, file: ref?.files.length === 1 ? ref.files[0] : null };
 }
 
-/** Removals from the base contract: { what, key, repo, file (base), replaced }. */
+/**
+ * Removals from the base contract, { what, key, repo, file (base) }, and whether the change adds
+ * any route key or schema entry: a candidate replacement for every removal (design spec section 4).
+ */
 function removalsOf(base, b, h) {
   const headKeys = new Set(h.routes.map((r) => r.key));
   const baseKeys = new Set(b.routes.map((r) => r.key));
-  const routeAdded = [...headKeys].some((k) => !baseKeys.has(k));
-  const out = [];
+  let added = [...headKeys].some((k) => !baseKeys.has(k));
+  const removals = [];
   const removed = new Set();
   for (const r of b.routes) {
     if (headKeys.has(r.key) || removed.has(r.key)) continue;
     removed.add(r.key);
-    out.push({ what: `contract route ${r.key}`, key: r.key, repo: r.repo, file: r.file, replaced: routeAdded });
+    removals.push({ what: `contract route ${r.key}`, key: r.key, repo: r.repo, file: r.file });
   }
   if (b.schema && h.schema) {
     const at = schemaFile(base, b);
-    const schemaOf = (e) => e.slice(0, e.indexOf("."));
-    const added = new Set([...h.schema].filter((e) => !b.schema.has(e)).map(schemaOf));
+    added ||= [...h.schema].some((e) => !b.schema.has(e));
     for (const e of b.schema) {
-      if (h.schema.has(e)) continue;
-      out.push({ what: `${e.includes("=") ? "enum value" : "schema property"} ${e}`, key: e, ...at, replaced: routeAdded || added.has(schemaOf(e)) });
+      if (!h.schema.has(e)) removals.push({ what: `${e.includes("=") ? "enum value" : "schema property"} ${e}`, key: e, ...at });
     }
   }
-  return out;
+  return { removals, added };
 }
 
 /** S1.breaking and S1.expand-contract, located at the head contract file (the base file mapped through renames). */
@@ -499,13 +514,13 @@ function removalResults(head, base, renames) {
     return b.unverified.map((u) => ({ ...u, id: "S1.breaking", reason: u.reason.replace(/^(UNVERIFIED \([^)]*\)): /, "$1: at the base, "),
       file: atHead(renames, u.repo, u.file), line: null }));
   }
-  const removals = removalsOf(base, b, h);
+  const { removals, added } = removalsOf(base, b, h);
   const result = (id, x, reason) => diffResult(id, reason,
     { repo: x.repo, file: atHead(renames, x.repo, x.file), line: null, evidence: redact(x.key), match: redact(x.key) });
   return [
     ...removals.map((x) => result("S1.breaking", x,
       `UNVERIFIED (needs spec): this change removes ${x.what}; a spec must say the removal is intended and how clients migrate.`)),
-    ...removals.filter((x) => x.replaced).map((x) => result("S1.expand-contract", x,
+    ...(added ? removals : []).map((x) => result("S1.expand-contract", x,
       `UNVERIFIED (needs spec): this change removes ${x.what} and adds a candidate replacement in the same change; `
       + "a spec must say how the expand and contract steps are sequenced, or why no old client can exist.")),
   ];
@@ -518,5 +533,5 @@ function removalResults(head, base, renames) {
  * @param {{ changed: Map<string, Map<string, Set<number>|null>>, renames: Map<string, Map<string, string>> }} diff
  */
 export function runDiff(head, base, diff) {
-  return [...legacyResults(head, diff?.changed), ...removalResults(head, base, diff?.renames)];
+  return [...legacyResults(head, base, diff), ...removalResults(head, base, diff?.renames)];
 }
