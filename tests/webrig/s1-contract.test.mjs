@@ -522,3 +522,12 @@ test("runDiff: a legacy file at the base, deleted at the head and not renamed, i
   const removed = { legacy: [{ ...legacy.legacy[0], status: "removed" }] };
   assert.deepEqual(runDiff(diffCtx(t, contract, removed), base, diffOf()), []);
 });
+
+test("runDiff: a change that introduces the contract (no contract file at the base) gives no S1.breaking", (t) => {
+  const base = diffCtx(t, { "src/other.ts": "export const a = 1;\n" });
+  const head = diffCtx(t, { "src/contract.ts": table(["GET", "/a"]) });
+  assert.deepEqual(runDiff(head, base, diffOf({ api: { "src/contract.ts": null } })), []);
+  const openBase = diffCtx(t, { "README.md": "Contoso\n" }, { contract: OPENAPI });
+  const openHead = diffCtx(t, { "openapi.json": openapi(["open"]) }, { contract: OPENAPI });
+  assert.deepEqual(runDiff(openHead, openBase, diffOf()), []);
+});

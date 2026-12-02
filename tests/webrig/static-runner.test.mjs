@@ -707,3 +707,24 @@ test("diff mode: each tree's scan state is the same object for its run and for r
   assert.equal(diffSeen.head, runs[0]);
   assert.equal(diffSeen.base, runs[1]);
 });
+
+test("S1 diff parts with the contract tier unheld: one existing UNVERIFIED (tier missing) each in diff mode, none in audit", (t) => {
+  const api = join(tempDir("wr-run-", t), "api");
+  const profile = { schemaVersion: 1, shape: "spa-api", repos: [{ id: "api", path: ".", tiers: ["api"] }],
+    invariants: [], forbidden: [], ci: { format: "json" } };
+  initRepo(api, { ...IGNORE, ".claude/webrig.json": JSON.stringify(profile, null, 2), "src/a.ts": "export const a = 1;\n" });
+  git(api, "checkout", "-q", "-b", "feature");
+  writeTree(api, { "src/b.ts": "export const b = 2;\n" });
+  commitAll(api, "unrelated");
+  const profilePath = join(api, ".claude", "webrig.json");
+  const parts = ["S1.legacy", "S1.breaking", "S1.expand-contract"];
+  const diff = run(profilePath);
+  assert.equal(diff.code, 0, diff.stderr);
+  assert.deepEqual(parts.map((id) => byId(diff.out, id).map((x) => [x.status, x.new, x.file])), parts.map(() => [["UNVERIFIED", false, null]]));
+  for (const id of parts) assert.match(byId(diff.out, id)[0].reason, /^UNVERIFIED \(tier missing\): /);
+  assert.equal(diff.out.skipped.some((x) => parts.includes(x.id)), false);
+  const audit = run(profilePath, ["--mode", "audit"]);
+  assert.equal(audit.code, 0, audit.stderr);
+  assert.deepEqual(parts.flatMap((id) => byId(audit.out, id)), []);
+  assert.deepEqual(byId(audit.out, "S1.handlers").map((x) => x.status), ["UNVERIFIED"]);
+});

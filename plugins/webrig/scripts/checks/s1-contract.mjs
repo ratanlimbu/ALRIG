@@ -26,8 +26,9 @@
 //   change edits (at its first changed line) or deletes without a rename (line null).
 // - S1.breaking: one per route key at the base and not at the head, and for openapi one per
 //   removed schema entry, at the base contract file mapped through renames, line null. When the
-//   base contract cannot be read (no route and an UNVERIFIED), its UNVERIFIED is passed through
-//   once; when the head cannot be read, nothing (run() reports it).
+//   base contract file exists but cannot be read (no route and an UNVERIFIED), its UNVERIFIED is
+//   passed through once; when the base has no contract file (the change introduces it) or the
+//   head cannot be read, nothing (run() reports the head).
 // - S1.expand-contract: each removal again, when the change adds any route key or schema entry.
 import { shapesOf } from "../lib/js-shapes.mjs";
 import { isSourceFile } from "../lib/files.mjs";
@@ -509,6 +510,8 @@ function removalsOf(base, b, h) {
 function removalResults(head, base, renames) {
   const h = routesOf(head);
   if (unread(h)) return [];
+  // No contract file at the base: this change introduces the contract, so nothing is removed.
+  if (!base.st.refFiles(base.ws.profile?.contract?.path)?.files.length) return [];
   const b = routesOf(base);
   if (unread(b)) {
     return b.unverified.map((u) => ({ ...u, id: "S1.breaking", reason: u.reason.replace(/^(UNVERIFIED \([^)]*\)): /, "$1: at the base, "),

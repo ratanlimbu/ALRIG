@@ -88,9 +88,9 @@ const tierText = (entry) => entry.split("|").join(" or ");
 /**
  * Sorts the parts in scope into those that run, results for listed tiers no repo holds, and
  * skipped parts. In scope: every registered part with `checks` null, else every part of the
- * named checks, built or not.
+ * named checks, built or not. In `audit`, diff-only parts give no tier result either.
  */
-function plan(ctx, checks, modules) {
+function plan(ctx, checks, modules, audit = false) {
   const profile = ctx.ws.profile ?? {};
   const known = typeof profile.shape === "string" && Object.hasOwn(SHAPE_TIERS, profile.shape);
   const contractListed = profile.shape === "spa-direct" && hasContractPath(profile);
@@ -120,8 +120,9 @@ function plan(ctx, checks, modules) {
     }
     const missing = entries.filter((entry) => !entry.split("|").some((tier) => ctx.st.holdsTier(tier)));
     if (!missing.length) { runnable.add(id); continue; }
-    // A diff-only part emits nothing outside a diff, a missing tier included (design spec section 8, call 2).
-    if (part.diffOnly === true) continue;
+    // A diff-only part emits nothing in audit, a missing tier included (design spec section 8, call 2).
+    // In a diff, each tree reports it, so it classifies as existing.
+    if (audit && part.diffOnly === true) continue;
     const named = missing.map(tierText).join(" and ");
     const many = missing.length > 1;
     results.push({ id, status: "UNVERIFIED", repo: null, file: null, line: null, evidence: null,
@@ -144,13 +145,14 @@ function invoke(modules, runnable, diffOnly, call) {
 }
 
 /**
- * Runs the parts in scope that are not diff-only.
+ * Runs the parts in scope that are not diff-only. `audit` is true in audit mode, where diff-only
+ * parts emit nothing; in a diff (each tree), they report a missing tier like any other part.
  * @param {{ ws: object, st: object, paired: (repoId: string) => boolean }} ctx
- * @param {{ checks?: string[]|null, modules?: object[] }} [opts]
+ * @param {{ checks?: string[]|null, modules?: object[], audit?: boolean }} [opts]
  * @returns {{ results: object[], skipped: { id: string, reason: string }[] }}
  */
-export function runChecks(ctx, { checks = null, modules = MODULES } = {}) {
-  const p = plan(ctx, checks, modules);
+export function runChecks(ctx, { checks = null, modules = MODULES, audit = false } = {}) {
+  const p = plan(ctx, checks, modules, audit);
   return { results: [...p.results, ...invoke(modules, p.runnable, false, (mod) => mod.run(ctx))], skipped: p.skipped };
 }
 

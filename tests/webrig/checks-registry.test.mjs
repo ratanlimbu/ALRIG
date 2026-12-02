@@ -177,9 +177,18 @@ test("diff-only parts run only through runDiffChecks", (t) => {
 });
 
 test("diff-only parts emit nothing in audit, not even tier missing; S1.handlers still reports the missing tier", (t) => {
-  const out = runChecks(ctxOf(t, ["api"], { shape: "spa-api" }), { checks: null });
+  const out = runChecks(ctxOf(t, ["api"], { shape: "spa-api" }), { checks: null, audit: true });
   const s1 = out.results.filter((x) => x.id.startsWith("S1."));
   assert.deepEqual(s1.map((x) => [x.id, x.status]), [["S1.handlers", "UNVERIFIED"]]);
   assert.match(s1[0].reason, /^UNVERIFIED \(tier missing\): S1\.handlers needs the contract tier/);
+  assert.equal(out.skipped.some((x) => x.id.startsWith("S1.")), false);
+});
+
+test("outside audit (each tree of a diff), diff-only parts with a missing tier are UNVERIFIED (tier missing), never a skip", (t) => {
+  const out = runChecks(ctxOf(t, ["api"], { shape: "spa-api" }), { checks: null });
+  const s1 = out.results.filter((x) => x.id.startsWith("S1."));
+  assert.deepEqual(s1.map((x) => [x.id, x.status]),
+    ["S1.handlers", "S1.legacy", "S1.breaking", "S1.expand-contract"].map((id) => [id, "UNVERIFIED"]));
+  for (const r of s1) assert.match(r.reason, new RegExp(`^UNVERIFIED \\(tier missing\\): ${r.id.replace(".", "\\.")} needs the contract tier`));
   assert.equal(out.skipped.some((x) => x.id.startsWith("S1.")), false);
 });

@@ -77,9 +77,10 @@ export const checkContext = (ws, paired = () => true) => ({ ws, st: scanState(ws
  * `skipped`. Parts the shape excludes are listed in `skipped` too. `opts.ctx`, when given, is the
  * checkContext of `ws` with `rules` applied, so a caller can reuse its scan state; the invariants
  * and the checks share that one scan state. `opts.modules` replaces the registered check modules (tests).
+ * `opts.audit` is true in audit mode, where diff-only parts emit nothing.
  * @param {Workspace} ws
  * @param {object} rules the RULE_KEYS values to apply
- * @param {{ invariants?: boolean, checks?: string[]|null, paired?: (repoId: string) => boolean, ctx?: object, modules?: object[] }} [opts]
+ * @param {{ invariants?: boolean, checks?: string[]|null, paired?: (repoId: string) => boolean, ctx?: object, modules?: object[], audit?: boolean }} [opts]
  * @returns {{ results: Result[], skipped: { id: string, reason: string }[] }} results with fingerprints assigned
  */
 export function collect(ws, rules, opts = {}) {
@@ -91,7 +92,7 @@ export function collect(ws, rules, opts = {}) {
     results.push(...runInvariants(eff, { invariants: eff.profile.invariants, forbidden: eff.profile.forbidden }, ctx.st));
   }
   results.push(...runSecretScan(eff));
-  const checked = runChecks(ctx, { checks, ...(opts.modules ? { modules: opts.modules } : {}) });
+  const checked = runChecks(ctx, { checks, audit: opts.audit === true, ...(opts.modules ? { modules: opts.modules } : {}) });
   results.push(...checked.results);
   return { results: assignFingerprints(results), skipped: checked.skipped };
 }
@@ -359,7 +360,7 @@ function run(values, temp) {
     const headWs = openWorkspace(profilePath, head.profile, { repoOverrides: headRootsOf(natural) });
     const rules = rulesOf(head.profile);
     const paired = pairedRepos(headWs, ownRepo(headWs)?.id ?? null, pairs.ref);
-    const { results, skipped } = collect(headWs, rules, { ...narrow, paired });
+    const { results, skipped } = collect(headWs, rules, { ...narrow, paired, audit: true });
     return finish(headWs, "audit", {}, classifyAudit(results, acceptedSet(rules)), skipped, rules);
   }
 
