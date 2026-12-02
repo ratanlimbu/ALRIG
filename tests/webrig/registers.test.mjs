@@ -74,7 +74,8 @@ test("an ADR file is one entry: id from the file name, title from the heading, s
     { register: "decisions", id: "ADR-0001", title: "Record architecture decisions", status: "accepted", statusText: "Accepted", line: 1 });
   assert.equal(adrEntry(name, text, /^\d+$/).id, "0001");
   assert.equal(adrEntry(name, text, /^D\d+$/), null);
-  assert.equal(adrEntry(name, text, null), null);
+  assert.deepEqual(adrEntry(name, text, null),
+    { register: "decisions", id: "ADR-0001", title: "Record architecture decisions", status: "accepted", statusText: "Accepted", line: 1 });
 });
 
 test("an ADR status under a Status heading is read", () => {
@@ -143,4 +144,11 @@ test("the CLI exits 2 with the profile error for an unreadable profile", (t) => 
   assert.equal(r.code, 2);
   assert.equal(r.stdout, "");
   assert.equal(r.stderr, `No profile was found at ${missing}; check the path or run /webrig:scan to create one.\n`);
+});
+
+test("extractRegisters enters ADR files as ADR-NNNN when no decisions pattern is set", (t) => {
+  const ws = workspace(t, { "docs/adr/0003-queue.md": "# Use a queue\n\nStatus: Proposed" }, { adrDir: "api:docs/adr", registers: {} });
+  const { registers, skipped } = extractRegisters(ws, scanState(ws));
+  assert.deepEqual(registers.decisions.map((e) => [e.id, e.title, e.status]), [["ADR-0003", "Use a queue", "proposed"]]);
+  assert.deepEqual(skipped, {});
 });

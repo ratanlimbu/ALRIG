@@ -127,12 +127,11 @@ export function entriesFromText(text, { html, patterns }) {
   return html ? htmlEntries(text, patterns) : { entries: markdownEntries(text, patterns), skipped: 0 };
 }
 
-/** The entry an ADR file holds: id from the file name, title from the first heading, status from a Status line. Null when the id fits no pattern. */
+/** The entry an ADR file holds: id from the file name, title from the first heading, status from a Status line. With no pattern the id is ADR-NNNN; null when the id fits the pattern. */
 export function adrEntry(fileName, text, decisionsPattern) {
-  if (!decisionsPattern) return null;
   const digits = /^(\d+)(?=[-_.\s])/.exec(fileName)?.[1];
   if (!digits) return null;
-  const id = [`ADR-${digits}`, digits].find((c) => decisionsPattern.test(c));
+  const id = decisionsPattern ? [`ADR-${digits}`, digits].find((c) => decisionsPattern.test(c)) : `ADR-${digits}`;
   if (!id) return null;
   const lines = String(text).split(/\r?\n/);
   const heading = lines.map((l) => /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/.exec(l)).find((m) => m && m[1] !== "");
@@ -199,7 +198,7 @@ export function extractRegisters(ws, st) {
       if (!doc) continue;
       const entry = adrEntry(rel.slice(rel.lastIndexOf("/") + 1), doc.text, patterns.decisions ?? null);
       if (entry) registers.decisions.push(entry);
-      else if (patterns.decisions) skip(doc.key, 1);
+      else skip(doc.key, 1);
     }
   }
   return { registers, skipped };
