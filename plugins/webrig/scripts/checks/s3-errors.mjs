@@ -19,8 +19,8 @@
 //     export of that kind is read as an enum.
 //   - a FAIL at each code's definition when no string literal under errors.renderPath equals it.
 //     Literals are read from the Shapes: strings and substitution-free templates anywhere in call
-//     arguments and receivers, assigned and exported values, comparisons, object values and keys,
-//     and array items. A code missing while a render file is partial or unreadable is UNVERIFIED.
+//     arguments and receivers, assigned and exported values, comparisons (switch case labels
+//     included), object values and keys, and array items. A code missing while a render file is partial or unreadable is UNVERIFIED.
 //   - correlation candidate: in errors.mapPath, an object-literal argument of a call ending in
 //     json or send with a `code` property and no correlation property is UNVERIFIED (candidate).
 //   - errors.codesPath, codesExport, renderPath or mapPath not set: one location-less

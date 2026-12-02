@@ -311,7 +311,11 @@ export class Recogniser {
           const c = Math.min(this.close(j), this.lim);
           // `for (x of xs)`, `for (k in o)`: each side of the keyword is read on its own.
           const o = tk.value === "for" ? this.forInOf(j + 1, c) : -1;
-          if (tk.value !== "for") this.braceCode(j + 1, c);
+          if (tk.value === "switch") {
+            // Each `case <expr>:` in the body compares the discriminant with <expr> (see "case").
+            const disc = this.braceCode(j + 1, c);
+            if (disc && isP(t[c + 1], "{")) (this.switches ??= []).push({ open: c + 1, close: this.close(c + 1), disc });
+          } else if (tk.value !== "for") this.braceCode(j + 1, c);
           else if (o < 0) this.statements(j + 1, c, false);
           else {
             this.statements(j + 1, o, false);
@@ -339,10 +343,15 @@ export class Recogniser {
         this.i++;
         if (next && (sameLine || tk.value === "throw") && !isP(next, ";") && !isP(next, "}")) this.expression();
         return true;
-      case "case":
+      case "case": {
         this.i++;
-        this.expression();
+        const x = this.expression();
+        // The innermost switch whose body holds this case: `case x:` is `<discriminant> === x`.
+        let sw = null;
+        for (const w of this.switches ?? []) if (w.open < i && i < w.close && (!sw || w.open > sw.open)) sw = w;
+        if (sw && x) this.record("compares", { left: this.mat(sw.disc), op: "===", right: this.mat(x), line: tk.line }, i, this.i);
         return true;
+      }
       case "else": case "do": case "try": case "finally": case "default": case "break": case "continue": case "debugger":
         this.i++;
         return true;
@@ -825,15 +834,19 @@ export class Recogniser {
     }
   }
 
-  /** One expression in tokens [s, e) (a condition, a JSX brace pair), as TypeScript reads it; anything left is scanned. */
+  /**
+   * One expression in tokens [s, e) (a condition, a JSX brace pair), as TypeScript reads it; anything
+   * left is scanned. Returns the expression read, or null.
+   */
   braceCode(s, e) {
     const save = this.lim;
     this.lim = e;
     this.i = s;
-    if (s < e) this.expression();
+    const x = s < e ? this.expression() : null;
     if (this.i < e) this.statements(this.i, e, false);
     this.lim = save;
     this.i = e;
+    return x;
   }
 
   /**

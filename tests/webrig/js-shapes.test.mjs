@@ -367,7 +367,26 @@ test("T3: yield* keeps its operand", () => {
   assert.deepEqual(shapesOf("function* g() { const r = yield* gen(); }").assigns[0].value, { kind: "other", idents: ["gen"], line: 1 });
 });
 
+// Switch cases as compares: each source with the compares both paths must give.
+const SWITCHES = [
+  ['switch (code) {\n  case "NOT_FOUND":\n    break;\n  default:\n    f();\n}\n',
+    [{ left: id(["code"]), op: "===", right: str("NOT_FOUND", 2), line: 2 }]],
+  ["switch (e.code) { case Codes.Blocked: case A: return 1; }",
+    [{ left: id(["e", "code"]), op: "===", right: id(["Codes", "Blocked"]), line: 1 }, { left: id(["e", "code"]), op: "===", right: id(["A"]), line: 1 }]],
+  ['switch (a) {\n  case "x":\n    switch (b) {\n      case "y": g();\n      default:\n    }\n  case c === d:\n}\n',
+    [{ left: id(["a"]), op: "===", right: str("x", 2), line: 2 },
+      { left: id(["b"], 3), op: "===", right: str("y", 4), line: 4 },
+      { left: id(["a"]), op: "===", right: { kind: "other", idents: ["c", "d"], line: 7 }, line: 7 },
+      { left: id(["c"], 7), op: "===", right: id(["d"], 7), line: 7 }]],
+  ["switch (k) { default: h(); }", []],
+];
+
+test("switch: each case is a compares entry of the discriminant with the case expression; default records nothing", () => {
+  for (const [src, compares] of SWITCHES) assert.deepEqual(shapesOf(src).compares, compares, src);
+});
+
 // ---------------------------------------------------------------- the TypeScript path
+
 
 test("T3: decorators are read from both node layouts, each once", () => {
   const DECORATOR = 170;
@@ -420,6 +439,10 @@ test("T3: with decorators in the pre-4.8 layout, the TypeScript path still reads
   assert.notEqual(typed, null);
   assert.deepEqual(typed.calls.map((c) => c.callee.join(".")), ["Get", "Query"]);
   assert.deepEqual(typed, recognise(src));
+});
+
+test("switch: the TypeScript path gives the same case compares", { skip: TS ? false : NO_TS }, () => {
+  for (const [src, compares] of SWITCHES) assert.deepEqual(shapesOfTypeScript(src, TS).compares, compares, src);
 });
 
 test("parity: the TypeScript path gives the recogniser's shapes for every source above", { skip: TS ? false : NO_TS }, () => {

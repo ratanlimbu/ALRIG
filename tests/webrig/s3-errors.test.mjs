@@ -190,6 +190,18 @@ test("render literals count from object keys and values, compares, arrays and te
   assert.deepEqual(of(results, "S3.render").map((r) => [r.status, r.match]), [["FAIL", "E"]]);
 });
 
+test("a code rendered only through a switch case label is rendered", (t) => {
+  const render = 'export function text(code) {\n  switch (code) {\n    case "NOT_FOUND": return "Not found";\n    case "BLOCKED": return "Blocked";\n    default: return "";\n  }\n}\n';
+  const results = of(run(ctxOf(t, { web: { "src/ui/errors/ErrorText.tsx": render } })), "S3.render");
+  assert.deepEqual(results.map((r) => r.status), ["PASS"]);
+});
+
+test("switch (err.message) with a string case is a FAIL at the case", (t) => {
+  const src = 'export function f(err) {\n  switch (err.message) {\n    case "Contoso customer blocked": return 1;\n  }\n}\n';
+  const results = of(run(ctxOf(t, { api: { "src/routes/orders.ts": src } })), "S3.message-text");
+  assert.deepEqual(results.map((r) => [r.status, r.line, r.match]), [["FAIL", 3, 'err.message === "Contoso customer blocked"']]);
+});
+
 test("a string enum gives its member values; a member without a string value gives its name", (t) => {
   const codes = 'export enum ErrorCodes {\n  NotFound = "NOT_FOUND",\n  Blocked = "BLOCKED",\n  Gone,\n}\n';
   const render = 'export const text = { not: t("NOT_FOUND"), blocked: t("Blocked") };\n';

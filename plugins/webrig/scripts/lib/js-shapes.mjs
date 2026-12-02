@@ -41,6 +41,10 @@
 // - A JSX element or fragment is one `other` over the whole element, tags included. JSX text is
 //   never code, attributes are never assignments, and the code in each brace pair is read as an
 //   expression. Conditions (`if (…)`, `while (…)`, `switch (…)`) are read as expressions too.
+// - Each `case <expr>:` of a switch is a `compares` entry { left: the discriminant, op: "===",
+//   right: <expr>, line: the `case` line }, starting at the `case` keyword (so it comes before the
+//   shapes inside its expression and body); every case of one switch shares the discriminant Expr.
+//   `default:` records nothing.
 // - `partial: true` is added at the top level when recognition stopped early (nesting deeper than
 //   the limits, or an internal error). Shapes found up to that point are kept; later checks may
 //   report UNVERIFIED for such a file. Without an early stop there is no `partial` key.
@@ -365,13 +369,18 @@ class TsWalker {
       case K.ThrowStatement:
         if (n.expression) this.expr(n.expression);
         return;
-      case K.SwitchStatement:
-        this.expr(n.expression);
+      case K.SwitchStatement: {
+        const disc = this.expr(n.expression);
         for (const c of n.caseBlock.clauses) {
-          if (c.kind === K.CaseClause) this.expr(c.expression);
+          if (c.kind === K.CaseClause) {
+            const x = this.expr(c.expression);
+            // `case x:` is `<discriminant> === x`, over the clause, at the `case` line.
+            if (disc && x) this.recordNode("compares", { left: this.mat(disc), op: "===", right: this.mat(x), line: this.lineOf(c) }, c);
+          }
           this.statements(c.statements, false);
         }
         return;
+      }
       case K.TryStatement:
         this.statement(n.tryBlock, false);
         if (n.catchClause) {
