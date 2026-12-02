@@ -32,6 +32,8 @@ const HANDLER_METHODS = new Set(["get", "post", "put", "patch", "delete", "all"]
 const ROUTER_CALLEES = new Set(["Router", "express.Router"]);
 // Re-exports followed before a reference is given up on.
 const MAX_HOPS = 16;
+// Nested use() mounts followed below an app.
+const MAX_MOUNT_DEPTH = 16;
 
 const isStr = (v) => typeof v === "string" && v !== "";
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -77,7 +79,7 @@ const needsSpec = (what) => unverified(`UNVERIFIED (needs spec): ${redact(what)}
  */
 function findHandlers(ctx, basePath) {
   const st = ctx.st;
-  const out = { handlers: [], unverified: [], read: false };
+  const out = { handlers: [], unverified: [], read: false, doubts: [] };
   const contract = isObj(ctx.ws.profile?.contract) ? ctx.ws.profile.contract : {};
   const hp = typeof contract.handlersPath === "string" ? [contract.handlersPath] : contract.handlersPath;
   if (!Array.isArray(hp) || !hp.some(isStr)) {
@@ -114,6 +116,8 @@ function findHandlers(ctx, basePath) {
   const graph = st.getGraph();
   /** Per file: its Shapes, lines, and the routers and apps it creates; null when unreadable. */
   const infos = new Map();
+  /** Files read whose Shapes stopped early, in read order. */
+  const partials = [];
   const infoOf = (repo, rel) => {
     const k = `${repo.id}\u0000${rel}`;
     if (infos.has(k)) return infos.get(k);
@@ -130,6 +134,7 @@ function findHandlers(ctx, basePath) {
         else if (callee === "express") apps.set(a.target[0], a.line);
       }
       info = { repo, rel, abs: st.absOf(repo, rel), shapes, routers, apps, lines: text.split(/\r\n|\r|\n/) };
+      if (shapes.partial) partials.push(info);
     }
     infos.set(k, info);
     return info;
@@ -195,6 +200,30 @@ function findHandlers(ctx, basePath) {
 
   const mounts = [];
   const sites = [];
+  /** Why a missing handler may only be hidden: runtime prefixes and partial files, with their repo. */
+  const doubts = [];
+
+  /**
+   * What the first argument of a `use()` call is (Express: an optional path, then middleware):
+   * - "literal": a string, or a template with no substitution: the prefix;
+   * - "runtime": a path built at runtime: a template with substitutions, an array, a regex, an
+   *   identifier declared in the file with a string or template value, or an expression whose
+   *   source starts with a quote or backtick (`"/api" + v`);
+   * - "pathless": anything else (a router, a middleware call such as cors(), an imported or
+   *   parameter identifier such as auth, a function expression): no path, prefix "".
+   */
+  const pathPosition = (info, call) => {
+    const a = call.args[0];
+    if (literal(a) !== null) return "literal";
+    if (a.kind === "template" || a.kind === "array" || a.kind === "regex") return "runtime";
+    if (a.kind === "ident" && a.path.length === 1 && resolve(info, a)?.kind !== "router") {
+      const local = info.shapes.assigns.find((x) => x.target.length === 1 && x.target[0] === a.path[0]);
+      if (local && (local.value.kind === "string" || local.value.kind === "template")) return "runtime";
+    }
+    // `other` keeps no text: read the source after the first `.use(` on the call's line.
+    if (a.kind === "other" && /\.\s*use\s*\(\s*\(*\s*["'`]/.test(info.lines[call.line - 1] ?? "")) return "runtime";
+    return "pathless";
+  };
   for (const [repo, rel] of scan) {
     const handlerFile = isHandlerFile(repo, rel);
     const info = infoOf(repo, rel);
@@ -217,20 +246,16 @@ function findHandlers(ctx, basePath) {
       if (method === "use") {
         const parent = receiver(recv);
         if (!parent) continue;
-        const prefix = literal(call.args[0]);
-        let children = call.args.slice(1);
-        let runtime = false;
-        if (prefix === null) {
-          const first = resolve(info, call.args[0]);
-          if (first?.kind === "router") children = call.args;
-          else if (call.args.length > 1) runtime = true;
-          else continue;
-        }
+        const kind = pathPosition(info, call);
+        const children = kind === "pathless" ? call.args : call.args.slice(1);
         const mounted = children.map((a) => resolve(info, a)).filter((n) => n?.kind === "router");
-        for (const child of mounted) mounts.push({ parent: parent.id, child: child.id, prefix: runtime ? null : prefix ?? "" });
+        const runtime = kind === "runtime";
+        const prefix = kind === "pathless" ? "" : literal(call.args[0]);
+        for (const child of mounted) mounts.push({ parent: parent.id, child: child.id, prefix: runtime ? null : prefix });
         if (runtime && mounted.length) {
           out.unverified.push(unverified("UNVERIFIED (candidate): this use() prefix is built at runtime, so the paths of the router it mounts are not known; write the prefix as a string literal.",
             { ...at, line: call.line, evidence: lineText(info.lines, call.line), match: redact(`use(${describe(call.args[0])})`) }));
+          doubts.push({ repo: repo.id, text: `the use() prefix at ${rel}:${call.line} is built at runtime`, fix: "write that prefix as a string literal" });
         }
       } else if (HANDLER_METHODS.has(method) && handlerFile && call.args.length >= 2) {
         const owner = receiver(recv);
@@ -245,29 +270,31 @@ function findHandlers(ctx, basePath) {
         sites.push({ owner, method: m, raw, at: { ...at, line: call.line } });
       }
     }
-    if (handlerFile && info.shapes.partial) {
-      out.unverified.push(unverified("UNVERIFIED (candidate): reading this handler file stopped early, so handlers after that point may be missing; reduce the nesting depth of the file.",
-        { ...at, match: `${repo.id}:${rel}` }));
-    }
+  }
+  for (const info of partials) {
+    out.unverified.push(unverified("UNVERIFIED (candidate): reading this file stopped early, so handlers or use() mounts after that point may be missing; reduce the nesting depth of the file.",
+      { repo: info.repo.id, file: info.rel, match: `${info.repo.id}:${info.rel}` }));
+    doubts.push({ repo: info.repo.id, text: `reading ${info.rel} stopped early`, fix: "reduce the nesting depth of that file" });
   }
 
-  // The prefixes each node is reachable at from an app: "" for an app, null for a runtime prefix.
-  const memo = new Map();
-  const prefixesOf = (id, stack = new Set()) => {
-    if (memo.has(id)) return memo.get(id);
-    if (nodes.get(id).kind === "app") return [""];
-    if (stack.has(id)) return [];
-    stack.add(id);
-    const found = [];
+  // The prefixes each node is reachable at from an app ("" for an app, null under a runtime
+  // prefix): every mount chain from an app that visits no node twice, at most MAX_MOUNT_DEPTH
+  // mounts deep, so a mount cycle ends and gives the same prefixes in any source order.
+  const reach = new Map();
+  const queue = [...nodes.values()].filter((n) => n.kind === "app").map((n) => ({ id: n.id, prefix: "", path: new Set([n.id]) }));
+  for (const q of queue) reach.set(q.id, new Set([""]));
+  while (queue.length) {
+    const { id, prefix, path } = queue.shift();
+    if (path.size > MAX_MOUNT_DEPTH) continue;
     for (const m of mounts) {
-      if (m.child !== id) continue;
-      for (const p of prefixesOf(m.parent, stack)) found.push(p === null || m.prefix === null ? null : `${p}/${m.prefix}`);
+      if (m.parent !== id || path.has(m.child)) continue;
+      const next = prefix === null || m.prefix === null ? null : `${prefix}/${m.prefix}`;
+      if (!reach.has(m.child)) reach.set(m.child, new Set());
+      reach.get(m.child).add(next);
+      queue.push({ id: m.child, prefix: next, path: new Set([...path, m.child]) });
     }
-    stack.delete(id);
-    const list = [...new Set(found)];
-    memo.set(id, list);
-    return list;
-  };
+  }
+  const prefixesOf = (id) => [...(reach.get(id) ?? [])];
 
   const unmounted = new Set();
   const seen = new Set();
@@ -288,6 +315,7 @@ function findHandlers(ctx, basePath) {
     out.unverified.push(unverified(`UNVERIFIED (router not mounted): router ${n.name} is not mounted with use() on the app, so its handlers are not matched to contract routes; mount it or move it out of contract.handlersPath.`,
       { repo: n.info.repo.id, file: n.info.rel, line: n.line, evidence: lineText(n.info.lines, n.line), match: redact(`router ${n.name}`) }));
   }
+  out.doubts = doubts;
   return out;
 }
 
@@ -339,12 +367,18 @@ export function run(ctx) {
     return ids.some((id) => !exists(id)) ? `check ${ids.length > 1 ? "the missing repos" : "it"} out or ${ref}` : ref;
   };
 
+  // A runtime prefix or a partial file in a repo holding `api` can hide a handler: such routes are not FAILed.
+  const doubts = found.doubts.filter((d) => apiRepos.includes(d.repo));
   if (found.read) {
     for (const route of routes.routes) {
       if (found.handlers.some((h) => sameRoute(route, h))) continue;
       const elsewhere = apiRepos.length > 0 && !apiRepos.includes(route.repo) && apiRepos.every((id) => !paired(id));
       if (elsewhere) {
         results.push(unverified(redact(`UNVERIFIED (sibling not paired): route ${route.key} in the contract has no handler, and ${apiRepos.map(state).join(" and ")}; ${todo(apiRepos, "handler")}.`), at(route)));
+      } else if (doubts.length) {
+        const d = doubts[0];
+        const more = doubts.length > 1 ? ` (and ${doubts.length - 1} more such place${doubts.length > 2 ? "s" : ""})` : "";
+        results.push(unverified(redact(`UNVERIFIED (candidate): no handler was found for route ${route.key} in the contract, but ${d.text}${more}, so its handler may be missed; ${d.fix}, or add the handler.`), at(route)));
       } else {
         results.push(fail(`Route ${route.key} in the contract has no handler; add the handler or remove the route.`, route));
       }

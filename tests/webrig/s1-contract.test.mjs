@@ -282,7 +282,9 @@ test("with TypeScript the handlers and results are the same", { skip: typescript
     ["UNVERIFIED", "src/routes/orders.ts", 4, a[0].reason],
     ["UNVERIFIED", "src/server.ts", 5, a[1].reason],
     ["UNVERIFIED", "src/routes/lost.ts", 2, a[2].reason],
-    ["FAIL", "src/contract.ts", 3, "Route DELETE /api/none in the contract has no handler; add the handler or remove the route."],
+    // The runtime prefix at src/server.ts:5 could hide its handler, so the route is not FAILed.
+    ["UNVERIFIED", "src/contract.ts", 3, "UNVERIFIED (candidate): no handler was found for route DELETE /api/none in the contract, but the use() prefix "
+      + "at src/server.ts:5 is built at runtime, so its handler may be missed; write that prefix as a string literal, or add the handler."],
     ["FAIL", "src/routes/legacy.js", 3, "Handler PUT /old/z has no route in the contract; add the route or remove the handler."],
     ["FAIL", "src/routes/v1.ts", 5, "Handler ALL /api/h has no route in the contract; add the route or remove the handler."],
   ]);
@@ -301,4 +303,80 @@ test("a sibling api repo that is not checked out is unpaired: a route with no ha
   assert.deepEqual(results.map((r) => [r.status, r.repo, r.file, r.line, r.match]), [["UNVERIFIED", "web", "src/contract.ts", 2, "GET /orders/:param"]]);
   assert.equal(results[0].reason, "UNVERIFIED (sibling not paired): route GET /orders/:param in the contract has no handler, and repo api is not checked out; "
     + "check it out or pass --ref api=<branch> with the branch that adds the handler.");
+});
+
+test("middleware before a router in use() with no path mounts the router at the parent's path", (t) => {
+  const ctx = ctxOf(t, {
+    "src/server.ts": 'import express from "express";\nimport cors from "cors";\nimport auth from "./auth";\nimport a from "./routes/a";\n'
+      + 'import b from "./routes/b";\nimport c from "./routes/c";\nconst app = express();\n'
+      + "app.use(cors(), a);\napp.use(auth, b);\napp.use((req, res, next) => next(), c);\n",
+    "src/auth.ts": "export default function auth(req, res, next) { next(); }\n",
+    "src/routes/a.ts": ROUTER + 'const a = Router();\na.get("/x", h);\nexport default a;\n',
+    "src/routes/b.ts": ROUTER + 'const b = Router();\nb.get("/y", h);\nexport default b;\n',
+    "src/routes/c.ts": ROUTER + 'const c = Router();\nc.get("/z", h);\nexport default c;\n',
+    "src/contract.ts": table(["GET", "/x"], ["GET", "/y"], ["GET", "/z"]),
+  });
+  const out = handlersOf(ctx);
+  assert.deepEqual(out.unverified, []);
+  assert.deepEqual(keys(out), ["GET /x", "GET /y", "GET /z"]);
+  assert.deepEqual(run(ctx).map((r) => r.status), ["PASS"]);
+});
+
+test("a path-position value built at runtime is a runtime prefix: a local string constant, a concatenation, a template", (t) => {
+  const ctx = ctxOf(t, {
+    "src/server.ts": 'import express from "express";\nimport r from "./routes/orders";\nconst app = express();\nconst PREFIX = "/v";\n'
+      + 'app.use(PREFIX, r);\napp.use("/a" + v, r);\napp.use(`/b/${v}`, r);\n',
+    "src/routes/orders.ts": ORDERS,
+    "src/contract.ts": table(),
+  });
+  const out = handlersOf(ctx);
+  assert.deepEqual(out.handlers, []);
+  assert.deepEqual(out.unverified.map((r) => [r.file, r.line, r.reason.split(":")[0]]), [
+    ["src/server.ts", 5, "UNVERIFIED (candidate)"],
+    ["src/server.ts", 6, "UNVERIFIED (candidate)"],
+    ["src/server.ts", 7, "UNVERIFIED (candidate)"],
+  ]);
+});
+
+test("a mount cycle ends, and gives the same prefixes in either source order", (t) => {
+  const mountsA = 'app.use("/p1", r1);\napp.use("/p2", r2);\nr2.use("/r1", r1);\nr1.use("/r2", r2);\n';
+  const mountsB = 'r1.use("/r2", r2);\nr2.use("/r1", r1);\napp.use("/p2", r2);\napp.use("/p1", r1);\n';
+  for (const mounts of [mountsA, mountsB]) {
+    const ctx = ctxOf(t, {
+      "src/routes/server.ts": 'import express from "express";\n' + ROUTER + "const app = express();\nconst r1 = Router();\nconst r2 = Router();\n"
+        + 'r1.get("/a", h);\nr2.get("/b", h);\n' + mounts,
+      "src/contract.ts": table(["GET", "/p1/a"], ["GET", "/p2/r1/a"], ["GET", "/p2/b"], ["GET", "/p1/r2/b"]),
+    });
+    assert.deepEqual(keys(handlersOf(ctx)), ["GET /p1/a", "GET /p1/r2/b", "GET /p2/b", "GET /p2/r1/a"], mounts);
+    assert.deepEqual(run(ctx).map((r) => r.status), ["PASS"], mounts);
+  }
+});
+
+test("a partial mount file is UNVERIFIED (candidate); a route with no handler is then UNVERIFIED (candidate), not FAIL", (t) => {
+  const ctx = ctxOf(t, {
+    "src/server.ts": SERVER + "f(".repeat(2e4) + ")".repeat(2e4) + "\n",
+    "src/routes/orders.ts": ROUTER + 'const r = Router();\nr.get("/orders/:id", h);\nr.post("/extra", h);\nexport default r;\n',
+    "src/contract.ts": table(["GET", "/orders/{id}"], ["DELETE", "/orders/{id}"]),
+  }, { basePath: "/api" });
+  const results = run(ctx);
+  assert.deepEqual(results.map((r) => [r.status, r.file, r.line, r.reason]), [
+    ["UNVERIFIED", "src/server.ts", null, "UNVERIFIED (candidate): reading this file stopped early, so handlers or use() mounts after that point may be missing; reduce the nesting depth of the file."],
+    ["UNVERIFIED", "src/contract.ts", 3, "UNVERIFIED (candidate): no handler was found for route DELETE /orders/:param in the contract, but reading src/server.ts "
+      + "stopped early, so its handler may be missed; reduce the nesting depth of that file, or add the handler."],
+    ["FAIL", "src/routes/orders.ts", 4, "Handler POST /extra has no route in the contract; add the route or remove the handler."],
+  ]);
+});
+
+test("a runtime use() prefix makes a route with no handler UNVERIFIED (candidate) naming the mount; a matched route stays matched", (t) => {
+  const ctx = ctxOf(t, {
+    "src/server.ts": SERVER + "app.use(`/${v}`, ordersRouter);\n",
+    "src/routes/orders.ts": ORDERS,
+    "src/contract.ts": table(["GET", "/api/orders/{id}"], ["GET", "/other"]),
+  });
+  const results = run(ctx);
+  assert.deepEqual(results.map((r) => [r.status, r.file, r.line, r.match]), [
+    ["UNVERIFIED", "src/server.ts", 6, "use(/${…})"],
+    ["UNVERIFIED", "src/contract.ts", 3, "GET /other"],
+  ]);
+  assert.match(results[1].reason, /^UNVERIFIED \(candidate\): no handler was found for route GET \/other in the contract, but the use\(\) prefix at src\/server\.ts:6 is built at runtime/);
 });
