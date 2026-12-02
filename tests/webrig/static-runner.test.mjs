@@ -574,7 +574,8 @@ test("a sibling below the top folder of its git repository is profile.stale, and
   assert.match(stale[0].reason, /top folder of its git repository/);
   assert.equal(r.out.bases.web, undefined);
   assert.deepEqual(byId(r.out, "invariant.web-console").map((x) => [x.status, x.file, x.new]), [["UNVERIFIED", "src/app.ts", true]]);
-  assert.match(byId(r.out, "invariant.web-console")[0].reason, /^Repo web is not the top folder of its git repository, so this finding is not judged/);
+  assert.equal(byId(r.out, "invariant.web-console")[0].reason,
+    "Repo web is below the top folder of its git repository, so its findings are UNVERIFIED; profile the repository root instead.");
 });
 
 // ---------------------------------------------------------------- fingerprints follow the matched text
@@ -611,6 +612,21 @@ test("a shallow sibling reports its failures UNVERIFIED, naming the missing base
   assert.deepEqual(f.map((x) => [x.status, x.file, x.line]), [["UNVERIFIED", "src/app.ts", 1]]);
   assert.match(f[0].reason, /^Repo web is a shallow clone, so this finding is not judged against a base; fetch its full history and run again \(the finding: This text matches/);
   assert.equal(r.out.bases.web, undefined);
+});
+
+test("a sibling whose base cannot be checked out reports its failures UNVERIFIED and says what to do", (t) => {
+  const ban = { id: "web-console", source: "D22", kind: "pattern-ban", pattern: "console\\.log\\(", in: ["web:src/**"] };
+  const p = project(t, { invariants: [ban],
+    repos: [{ id: "api", path: ".", tiers: ["api"] }, { id: "web", path: "../web", tiers: ["spa"] }] });
+  const web = join(p.ws, "web");
+  initRepo(web, { ...IGNORE, "src/app.ts": "console.log(1);\n" });
+  // git cannot record a new worktree when .git/worktrees is a file.
+  writeFileSync(join(web, ".git", "worktrees"), "");
+  const r = run(p.profilePath);
+  assert.equal(r.code, 0, JSON.stringify(r.out?.results));
+  const f = byId(r.out, "invariant.web-console");
+  assert.deepEqual(f.map((x) => [x.status, x.file, x.reason]), [["UNVERIFIED", "src/app.ts",
+    "Repo web could not be checked out at its base, so its findings are UNVERIFIED; run git worktree prune and run again."]]);
 });
 
 test("S1: a sibling at its default tip with no --ref makes a route with no handler UNVERIFIED (sibling not paired); --ref makes it FAIL", (t) => {

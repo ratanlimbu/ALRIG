@@ -184,7 +184,7 @@ function parsePairs(option, entries, repoIds) {
 
 // ---------------------------------------------------------------- base resolution
 
-/** @typedef {{ cause: string, fix: string }} NoBase why a repo has no base, and what to do */
+/** @typedef {{ cause: string, fix: string, unjudged?: string }} NoBase why a repo has no base, what to do, and the reason its unjudged findings get when that has its own sentence */
 
 /**
  * The base commit of a repo, or why there is none (section 17: a shallow clone or a missing
@@ -207,12 +207,18 @@ function resolveBase(label, root, explicit, id = null) {
 }
 
 const worktreeFailed = (label, sha) =>
-  ({ cause: `The base ${sha.slice(0, 12)} of ${label.charAt(0).toLowerCase()}${label.slice(1)} cannot be checked out`, fix: "check the repository and the free disk space" });
+  ({ cause: `The base ${sha.slice(0, 12)} of ${label.charAt(0).toLowerCase()}${label.slice(1)} cannot be checked out`, fix: "check the repository and the free disk space",
+    unjudged: `${label} could not be checked out at its base, so its findings are UNVERIFIED; run git worktree prune and run again.` });
 /** A sibling without a base: compared with nothing, so its failures cannot be judged and are reported UNVERIFIED. */
 const siblingReason = (b) => `${b.cause}, so its findings are reported UNVERIFIED instead of FAIL; ${b.fix}.`;
-/** The reason of a sibling's FAIL that has no base to be judged against, keeping what was found. */
-const unjudgedReason = (cause, reason) =>
-  `${cause}, so this finding is not judged against a base; fetch its full history and run again (the finding: ${String(reason).replace(/[.\s]+$/, "")}).`;
+/**
+ * The reason of a sibling's FAIL that has no base to be judged against: the sentence a worktree
+ * failure or a repo below its top folder gives, else the cause, keeping what was found.
+ */
+const unjudgedReason = (noBase, reason) => noBase.unjudged ??
+  `${noBase.cause}, so this finding is not judged against a base; fetch its full history and run again (the finding: ${String(reason).replace(/[.\s]+$/, "")}).`;
+const belowTop = (id) =>
+  ({ unjudged: `Repo ${id} is below the top folder of its git repository, so its findings are UNVERIFIED; profile the repository root instead.` });
 /** The profile's repo without a base: the base rules are unknown, so the run must fail. */
 const profileReason = (b) => `${b.cause}, so the profile rules cannot be checked against a base; ${b.fix} and run again.`;
 
@@ -493,8 +499,8 @@ function run(values, temp) {
       // A sibling compared with nothing: its failures cannot be called new, so they are not
       // FAILs. The profile's own repo keeps its FAILs, and the run fails anyway (profileNoBase).
       if (r.status === "FAIL" && r.repo !== profileRepoId) {
-        const cause = noBase.has(r.repo) ? noBase.get(r.repo).cause : `Repo ${r.repo} is not the top folder of its git repository`;
-        return { ...r, status: "UNVERIFIED", reason: unjudgedReason(cause, r.reason), new: true };
+        const why = noBase.has(r.repo) ? noBase.get(r.repo) : belowTop(r.repo);
+        return { ...r, status: "UNVERIFIED", reason: unjudgedReason(why, r.reason), new: true };
       }
       return { ...r, new: true };
     });

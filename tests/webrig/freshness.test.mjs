@@ -71,7 +71,8 @@ test("a missing sibling repo gives profile.stale, not fatal, and its refs are no
   assert.equal(fatal, null);
   assert.equal(results.length, 1, JSON.stringify(results));
   assert.equal(results[0].repo, "web");
-  assert.match(results[0].reason, /^Repo web was not found at .+\. Run \/webrig:scan or pass --repo web=<path>\.$/);
+  assert.equal(results[0].reason,
+    `The profile names repo web, which was not found at ${ws.repos.find((r) => r.id === "web").root}, so its paths are not checked; pass --repo web=<path> or correct the profile.`);
 });
 
 test("a planned path that exists now is reported; a ref to an unknown repo is reported once", (t) => {

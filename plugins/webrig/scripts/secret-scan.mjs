@@ -19,7 +19,8 @@ function configFor(root) {
 
 const unverified = (repo, reason) =>
   ({ id: "secrets.scan", status: "UNVERIFIED", reason, repo, file: null, line: null, evidence: null });
-const failed = (id) => unverified(id, `gitleaks failed on repo ${id}, so the secret scan did not run there.`);
+const failed = (repo) =>
+  unverified(repo.id, `gitleaks failed on repo ${repo.id}, so the secret scan did not run there; run gitleaks dir ${repo.root} to see the error.`);
 
 const real = (p) => { try { return realpathSync(p); } catch { return p; } };
 
@@ -69,7 +70,7 @@ export function runSecretScan(ws, opts = {}) {
       const r = spawnSync(cmd, [...lead, "dir", repo.root, "--config", configFor(repo.root), "--redact", "--no-banner",
         "--report-format", "json", "--report-path", report], { encoding: "utf8", timeout: 5 * 60 * 1000, maxBuffer: 16 * 1024 * 1024 });
       if (r.error || (r.status !== 0 && r.status !== 1)) {
-        results.push(failed(repo.id));
+        results.push(failed(repo));
         continue;
       }
       let findings = null;
@@ -77,7 +78,7 @@ export function runSecretScan(ws, opts = {}) {
       if (r.status === 0) {
         if (!Array.isArray(findings)) findings = [];
       } else if (!Array.isArray(findings) || findings.length === 0) {
-        results.push(failed(repo.id));
+        results.push(failed(repo));
         continue;
       }
       // gitleaks scans the directory, git-ignored files included; report only the repository's
@@ -92,7 +93,7 @@ export function runSecretScan(ws, opts = {}) {
           repo: repo.id, file, line: Number(f?.StartLine) || null, evidence: rule });
       }
     } catch {
-      results.push(failed(repo.id));
+      results.push(failed(repo));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

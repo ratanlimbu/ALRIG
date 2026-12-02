@@ -65,12 +65,12 @@ function stub(t, code, report) {
   return [process.execPath, file];
 }
 
-const FAILED = "gitleaks failed on repo api, so the secret scan did not run there.";
+const failed = (ws) => `gitleaks failed on repo api, so the secret scan did not run there; run gitleaks dir ${ws.repos[0].root} to see the error.`;
 
 test("exit 1 with no report is UNVERIFIED, never clean", (t) => {
   const ws = workspace(t, { "a.txt": "x\n" });
   const res = runSecretScan(ws, { gitleaks: stub(t, 1) });
-  assert.deepEqual(res.map((r) => [r.id, r.status, r.reason]), [["secrets.scan", "UNVERIFIED", FAILED]]);
+  assert.deepEqual(res.map((r) => [r.id, r.status, r.reason]), [["secrets.scan", "UNVERIFIED", failed(ws)]]);
 });
 
 test("exit 1 with an unparsable or empty report is UNVERIFIED", (t) => {
@@ -84,7 +84,7 @@ test("exit 1 with an unparsable or empty report is UNVERIFIED", (t) => {
 test("exit 2 is UNVERIFIED", (t) => {
   const ws = workspace(t, { "a.txt": "x\n" });
   const res = runSecretScan(ws, { gitleaks: stub(t, 2) });
-  assert.deepEqual(res.map((r) => [r.status, r.reason]), [["UNVERIFIED", FAILED]]);
+  assert.deepEqual(res.map((r) => [r.status, r.reason]), [["UNVERIFIED", failed(ws)]]);
 });
 
 test("exit 0 with no report is clean; a finding with an absolute File is repo-relative", (t) => {

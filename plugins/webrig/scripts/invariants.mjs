@@ -55,7 +55,15 @@ function emptyScope(ws, st, id, entries, what) {
   return list.map((entry) => {
     let ref = null;
     try { ref = parseRef(entry); } catch { ref = null; }
-    if (ref) return missing(ws, id, entry, what);
+    if (ref) {
+      const repo = ws.repos.find((r) => r.id === ref.repoId);
+      if (repo && !repo.exists && !isPlanned(ws, ref.repoId, ref.glob)) {
+        return result(id, "UNVERIFIED",
+          `Target missing: ${what} names repo ${ref.repoId}, which was not found, so it is not checked; pass --repo ${ref.repoId}=<path> or correct the rule.`,
+          { repo: ref.repoId, evidence: entry });
+      }
+      return missing(ws, id, entry, what);
+    }
     if (!ws.repos.some((r) => r.tiers.includes(entry))) {
       return result(id, "UNVERIFIED",
         `Tier missing: no profiled repo holds tier ${entry}, so ${what} is not checked there; add the tier to a repo in the profile or correct the rule.`,
@@ -130,6 +138,9 @@ function callBan(ws, st, inv) {
   const clientSet = new Set(client.files.map((f) => st.absOf(client.repo, f)));
   const isTarget = (t) => t.kind === "file" && clientSet.has(t.path);
 
+  if (!inv.bannedIn.length) {
+    return [result(id, "UNVERIFIED", `Target missing: ${ruleName(id, inv)} bans the client nowhere, so it is not checked; list where it is banned.`)];
+  }
   const banned = new Set();
   for (const ref of inv.bannedIn) {
     const b = st.refFiles(ref);

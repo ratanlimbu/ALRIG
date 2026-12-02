@@ -355,6 +355,21 @@ test("call-ban: a bannedIn that matches no file is target missing, never PASS", 
     [["UNVERIFIED", "Target missing", "api:src/modules/**"]]);
 });
 
+test("call-ban: an empty bannedIn is target missing, never left out of the report", (t) => {
+  const ws = workspace(t, { api: { "src/bc/host-client.ts": "export const host = 1;\n", "src/a.ts": "import \"./bc/host-client\";\n" } });
+  const res = byId(run(ws, [{ ...CALL_BAN, bannedIn: [] }]), "invariant.no-host-on-request");
+  assert.deepEqual(res.map((r) => [r.status, r.reason]), [["UNVERIFIED",
+    "Target missing: invariant no-host-on-request (D20) bans the client nowhere, so it is not checked; list where it is banned."]]);
+});
+
+test("pattern-ban: an in ref naming a profiled repo that was not found says so", (t) => {
+  const inv = { id: "no-mock", source: "R4", kind: "pattern-ban", pattern: "mockData", in: ["web:src/**"] };
+  const ws = workspace(t, { api: { "src/a.ts": "const m = mockData;\n" }, web: null });
+  const res = byId(run(ws, [inv]), "invariant.no-mock");
+  assert.deepEqual(res.map((r) => [r.status, r.repo, r.evidence, r.reason]), [["UNVERIFIED", "web", "web:src/**",
+    "Target missing: invariant no-mock (R4) names repo web, which was not found, so it is not checked; pass --repo web=<path> or correct the rule."]]);
+});
+
 test("forbidden: an in naming a tier no repo holds is tier missing, never PASS", (t) => {
   const f = { id: "no-dyn", rule: "The browser never calls Dynamics.", pattern: "dynamics[.]com", in: ["spa"] };
   const ws = workspace(t, { api: { "src/a.ts": "const u = \"https://x.dynamics.com\";\n" } });

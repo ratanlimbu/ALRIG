@@ -54,7 +54,7 @@ function secretOptions(...targets) {
     if (!profilePath) return {};
     const { profile, error } = loadProfile(profilePath);
     if (!profile) {
-      if (noticeOnce(profilePath)) pendingNotice = profileNotice(profilePath, profileErrorReason(error));
+      if (noticeOnce(profilePath, "read")) pendingNotice = profileNotice(profilePath, profileErrorReason(error));
       return {};
     }
     const runtimeRoot = workspaceRootOf(profilePath, profile);
@@ -223,6 +223,13 @@ function grepOne(cwd, ti, given) {
   }
 
   const st = statOf(root);
+  // ripgrep opens a path as Windows does (trailing dots and spaces dropped) and Node does not, so
+  // a root that does not exist as given is also judged as the one Windows opens (win32 only).
+  const opened = st ? root : windowsPath(root);
+  if (opened !== root) {
+    const d = grepOne(cwd, ti, opened);
+    if (d.block) return d;
+  }
   if (!st || !st.isDirectory()) {
     return isProfiledSecret(root, opts, natural, true) ? { block: true, message: searchText(relCwd(root)) } : { block: false };
   }
@@ -400,7 +407,8 @@ function inlineDecision(input) {
 /**
  * @param {{ cwd: string, tool_name: string, tool_input: object }} input
  * @returns {{ block: boolean, message?: string, notice?: string }} `notice`, on an allowed call,
- *   says once per profile version that the profile cannot be read
+ *   says once per profile version that the profile cannot be read; on a blocked call the same
+ *   text follows the block message after a blank line
  */
 export function decideRead(input) {
   pendingNotice = null;
@@ -416,7 +424,9 @@ export function decideRead(input) {
       case "PowerShell": d = shellDecision(cwd, ti); break;
       default: d = { block: false };
     }
-    return !d.block && pendingNotice ? { ...d, notice: pendingNotice } : d;
+    if (!pendingNotice) return d;
+    // A notice already recorded as shown goes out with the block, or it would be lost.
+    return d.block ? { ...d, message: `${d.message}\n\n${pendingNotice}` } : { ...d, notice: pendingNotice };
   } catch {
     return inlineDecision(input);
   }

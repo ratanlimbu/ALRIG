@@ -19,10 +19,12 @@ const secretFileText = (name) =>
   `This edit writes to ${name}, which is a secret file. Keep the value out of the repository and list the variable name in .env.example.`;
 const secretText = (id) => `This edit writes a secret (${id}). Read it from configuration instead.`;
 const withSource = (inv) => (nonEmpty(inv.source) ? `${inv.id} (${inv.source})` : `${inv.id}`);
+// A path that keeps a trailing dot ends the sentence itself, so no second period follows it.
+const endAt = (where) => (where.endsWith(".") ? where : `${where}.`);
 const forbiddenText = (f, where) =>
-  `This edit adds text that forbidden rule ${f.id} bans in ${where}. Remove it or change the rule.`;
+  `This edit adds text that forbidden rule ${f.id} bans in ${endAt(where)} Remove it or change the rule.`;
 const patternBanText = (inv, where) =>
-  `This edit adds text that invariant ${withSource(inv)} bans in ${where}. Remove it or change the invariant.`;
+  `This edit adds text that invariant ${withSource(inv)} bans in ${endAt(where)} Remove it or change the invariant.`;
 const importBanText = (inv) => {
   const allowed = asList(inv.allowedIn);
   return allowed.length
@@ -298,8 +300,11 @@ function unusableRules(profile) {
 
 /** The notice for a profile problem, the first time it is seen at this profile version; else undefined. */
 function noticeFor(profilePath, text) {
-  return noticeOnce(profilePath) ? text : undefined;
+  return noticeOnce(profilePath, "write") ? text : undefined;
 }
+
+/** A block that carries the call's notice after its message, so a notice already recorded as shown is not lost. */
+const withNotice = (d, notice) => (notice ? { ...d, message: `${d.message}\n\n${notice}` } : d);
 
 /** Inline-only decision for malformed input: the shipped secret-file names. */
 function inlineDecision(input) {
@@ -319,8 +324,10 @@ function inlineDecision(input) {
  * Outside a profiled workspace no rule applies (design section 23.7). Inside one, the shipped
  * secret rules (secret files, secret text) always apply, and an unexpected error in them
  * propagates, so guard.mjs blocks. Profile problems never block (section 9.1): a profile that
- * cannot be read or applied leaves only the secret rules, an entry that cannot be applied is
- * skipped, and either is said once per profile version through `notice`.
+ * cannot be read or applied leaves only the secret rules (secrets.files included when only its
+ * repos or workspace root are malformed), an entry that cannot be applied is skipped, and either
+ * is said once per profile version through `notice`, or after the block message when the same
+ * call blocks.
  * @param {{ cwd: string, tool_name: string, tool_input: object }} input
  * @returns {{ block: boolean, message?: string, notice?: string }}
  */
@@ -352,8 +359,10 @@ export function decideWrite(input) {
   // The profile's own rules; a profile that cannot be read or applied leaves only the rules above.
   const { profile, error } = loadProfile(profilePath);
   if (!profile) return { block: false, notice: noticeFor(profilePath, profileText(profilePath, profileErrorReason(error))) };
+  // Repos or a workspace root that cannot be applied skip the profile's own rules, not its
+  // secrets.files: those globs are matched under the workspace root, never through repos.
   const shape = shapeProblem(profile);
-  if (shape) return { block: false, notice: noticeFor(profilePath, profileText(profilePath, shape)) };
+  const shapeNotice = shape ? noticeFor(profilePath, profileText(profilePath, shape)) : undefined;
 
   // Rule 1 with the profile's secrets.files, at the path and at its natural location. The globs
   // are anchored where the profile sits naturally (the main checkout, from a linked worktree) and,
@@ -362,8 +371,9 @@ export function decideWrite(input) {
   const opts = secretOptions(profile, runtimeRoot) &&
     secretOptions(profile, workspaceRootOf(naturalMapper(profilePath)(profilePath), profile), runtimeRoot);
   if (opts && forms.some((f) => isSecretPath(f, opts) || isSecretPath(naturalMapper(f)(f), opts))) {
-    return { block: true, message: secretFileText(basename(abs)) };
+    return withNotice({ block: true, message: secretFileText(basename(abs)) }, shapeNotice);
   }
+  if (shape) return { block: false, notice: shapeNotice };
 
   // Rules 3 to 6: forbidden patterns and direct invariants, skipping entries that cannot be applied.
   const skip = unusableRules(profile);
@@ -374,7 +384,8 @@ export function decideWrite(input) {
   if (!has(profile.forbidden) && !has(profile.invariants)) return allow;
   try {
     const ws = openWorkspace(profilePath, profile);
-    return profileDecision(ws, realPathOf(abs), before, after, skip) ?? allow;
+    const d = profileDecision(ws, realPathOf(abs), before, after, skip);
+    return d ? withNotice(d, notice) : allow;
   } catch {
     return { block: false, notice: noticeFor(profilePath, profileText(profilePath, "an entry has an unexpected value")) };
   }

@@ -312,6 +312,29 @@ test("on win32 a path with trailing dots or spaces is judged as the file Windows
   assert.equal(guard(root, "Read", { file_path: join(root, "src", "a.ts.") }).code, 0, "Read of a.ts.");
 });
 
+test("on win32 a Grep of a directory named with a trailing dot is judged as the directory Windows opens", (t) => {
+  if (process.platform !== "win32") return t.skip("Windows drops trailing dots; POSIX does not, so cfg. is another directory there");
+  const { root } = repo(t, {}, { ["cfg/" + "local.settings.json"]: "{}", "notes/a.txt": "x" });
+  const r = guard(root, "Grep", { pattern: "A", path: "cfg." });
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /This search would include cfg\/local\.settings\.json, which is a secret file\./);
+  assert.equal(guard(root, "Grep", { pattern: "A", path: "notes." }).code, 0);
+});
+
+test("a profile notice is shown with the block when the same call blocks, and not again", (t) => {
+  const { root } = repo(t, { ".claude/webrig.json": "{ \"schemaVersion\": 1, " }, { [ENV]: "A=" + "1\n" });
+  const r = guard(root, "Grep", { pattern: "A" });
+  assert.equal(r.code, 2, r.stderr);
+  const [block, notice, ...rest] = r.stderr.replace(/\n$/, "").split("\n\n");
+  assert.equal(block, "This search would include .env, which is a secret file. Narrow path or glob to exclude it.");
+  assert.match(notice, /^The WEBRIG profile .*webrig\.json cannot be read \(.+\), so only the shipped secret-file names are blocked; fix it or run \/webrig:scan\.$/);
+  assert.deepEqual(rest, []);
+  assert.doesNotMatch(r.stderr, /A=1/);
+  const again = guard(root, "Read", { file_path: join(root, "src", "a.ts") });
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(again.stdout, "");
+});
+
 test("on win32 an MSYS-style absolute path to a secrets.files file is blocked", (t) => {
   if (process.platform !== "win32") return t.skip("MSYS drive paths exist on win32 only");
   const { root } = worktreeLayout(t);

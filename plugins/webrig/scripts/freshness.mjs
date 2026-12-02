@@ -79,7 +79,7 @@ export function checkFreshness(ws) {
   for (const repo of ws.repos) {
     if (!repo.exists) {
       results.push(stale(repo.id, `repos[${repo.id}]`,
-        `Repo ${repo.id} was not found at ${repo.root}. Run /webrig:scan or pass --repo ${repo.id}=<path>.`));
+        `The profile names repo ${repo.id}, which was not found at ${repo.root}, so its paths are not checked; pass --repo ${repo.id}=<path> or correct the profile.`));
     }
   }
   const planned = strings(profile.planned);

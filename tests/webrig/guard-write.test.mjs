@@ -343,6 +343,62 @@ test("a profile whose repos cannot be applied skips the profile rules, not the s
   }
 });
 
+test("a malformed repos still blocks writes to the profile's secret files, under a well-formed repo or workspace-relative", (t) => {
+  for (const repos of [{ app: { path: "." } }, [{ id: "app", path: "." }, { path: 5 }]]) {
+    // Under the well-formed repo app, with the workspace one folder up.
+    const under = profiled(t, { repos, workspaceRoot: "..", secrets: { files: ["app/config/prod.json"] } });
+    const r = guard(under.root, ...write(under.root, "config/prod.json", "{}"));
+    assert.equal(r.code, 2, `${JSON.stringify(repos)}: ${r.stderr}`);
+    assert.match(r.stderr, /^This edit writes to prod\.json, which is a secret file\./);
+    assert.match(r.stderr, /cannot be applied/, "the profile notice comes with the block");
+    assert.equal(guard(under.root, ...write(under.root, "config/other.json", "{}")).code, 0);
+    // Workspace-relative, with the workspace at the repo.
+    const rel = profiled(t, { repos, secrets: { files: ["config/*.secret.json"] } });
+    assert.equal(guard(rel.root, ...write(rel.root, "config/x.secret.json", "{}")).code, 2, JSON.stringify(repos));
+    assert.equal(guard(rel.root, ...edit(rel.root, "config/x.secret.json", "", "{}")).code, 2, JSON.stringify(repos));
+    assert.equal(guard(rel.root, ...write(rel.root, "config/x.json", "{}")).code, 0);
+  }
+});
+
+test("a profile notice is shown with the block when the same call blocks, and not again", (t) => {
+  const profile = { ...FORBIDDEN_PROFILE, forbidden: [{ id: "bad", rule: "r", pattern: "([", in: ["spa"] },
+    FORBIDDEN_PROFILE.forbidden[0]] };
+  const { root } = profiled(t, profile, { "apps/web/x.ts": "x\n" });
+  const r = guard(root, ...write(root, "apps/web/x.ts", "const u = \"" + BC_HOST + "\";\n"));
+  assert.equal(r.code, 2, r.stderr);
+  const [block, notice_, ...rest] = r.stderr.replace(/\n$/, "").split("\n\n");
+  assert.match(block, /^This edit adds text that forbidden rule no-bc-from-browser bans in app:apps\/web\/x\.ts\. Remove it or change the rule\.$/);
+  assert.match(notice_, /^The WEBRIG profile .*webrig\.json has a rule the write guard cannot apply \(forbidden\[0\]\.pattern is not a valid regular expression\), so that rule is skipped; fix it or run \/webrig:scan\.$/);
+  assert.deepEqual(rest, []);
+  assert.equal(r.stdout, "");
+  const again = guard(root, ...write(root, "apps/web/x.ts", "y\n"));
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(notice(again), null);
+});
+
+test("the read and write guards each show a profile notice once, under their own key", (t) => {
+  const { root } = repo(t, { ".claude/webrig.json": "{ \"schemaVersion\": 1, " });
+  const read = (r) => runNode(GUARD, ["read"], { cwd: root, env: { CLAUDE_PLUGIN_DATA: join(root, "..", "cache") },
+    input: JSON.stringify({ cwd: root, tool_name: "Read", tool_input: { file_path: join(root, r) }, hook_event_name: "PreToolUse" }) });
+  assert.match(notice(read("src/a.ts")) ?? "", /cannot be read/);
+  assert.match(notice(guard(root, ...write(root, "src/z.ts", "x"))) ?? "", /cannot be applied/);
+  assert.equal(notice(read("src/a.ts")), null);
+  assert.equal(notice(guard(root, ...write(root, "src/z.ts", "y"))), null);
+});
+
+test("a block message for a path with a trailing dot ends with one period", (t) => {
+  const profile = { repos: [{ id: "app", path: "." }],
+    forbidden: [{ id: "no-host", rule: "r", pattern: "businesscentral", in: ["app:src/**"] }],
+    invariants: [{ id: "no-mock", source: "R4", kind: "pattern-ban", pattern: "mockData", in: ["app:src/**"] }] };
+  const { root } = profiled(t, profile);
+  for (const [content, text] of [["const u = \"" + BC_HOST + "\";\n", "forbidden rule no-host"], ["const m = mockData;\n", "invariant no-mock (R4)"]]) {
+    const r = guard(root, ...write(root, "src/x.ts.", content));
+    assert.equal(r.code, 2, r.stderr);
+    assert.match(r.stderr, new RegExp(`${text.replace(/[()]/g, "\\$&")} bans in app:src/x\\.ts\\. Remove it`));
+    assert.doesNotMatch(r.stderr, /\.\.(\s|$)/);
+  }
+});
+
 test("secrets.files applies in a git worktree of a profiled repo", (t) => {
   const { ws, root } = profiled(t, { repos: [{ id: "app", path: "." }], workspaceRoot: "..",
     secrets: { files: ["app/config/*.secret.json"] } });
