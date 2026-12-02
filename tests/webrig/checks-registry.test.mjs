@@ -176,6 +176,23 @@ test("diff-only parts run only through runDiffChecks", (t) => {
   assert.deepEqual(s.calls, ["S1.run", "S5.run", "S1.runDiff"]);
 });
 
+test("a check module that throws gives one UNVERIFIED per runnable part with the redacted error; other checks continue", (t) => {
+  const s = stubs();
+  const secret = "Account" + "Key=" + "abcdefghijkl" + "mnopqrstuvwx1234";
+  const thrower = (kind) => ({ ...s.modules[0], [kind]: () => { throw new Error(`unexpected value ${secret}\nat line 2`); } });
+  const ctx = ctxOf(t, ["contract", "api"], { shape: "platform" });
+  const out = runChecks(ctx, { checks: null, modules: [thrower("run"), s.modules[1]] });
+  assert.deepEqual(out.results.map((r) => [r.id, r.status, r.repo, r.file, r.line, r.match]), [
+    ["S1.handlers", "UNVERIFIED", null, null, null, "S1 stopped with an error"],
+    ["S5.interface", "FAIL", "api", "src/a.ts", 1, "x"],
+  ]);
+  assert.equal(out.results[0].reason, "UNVERIFIED (candidate): check S1 stopped with an error (unexpected value [redacted]), so its parts are not checked; "
+    + "report this error to the WEBRIG maintainers.");
+  const diff = runDiffChecks(ctx, ctx, { changed: new Map(), renames: new Map() }, { checks: null, modules: [thrower("runDiff"), s.modules[1]] });
+  assert.deepEqual(diff.results.map((r) => [r.id, r.status, r.match]), [["S1.legacy", "UNVERIFIED", "S1 stopped with an error"]]);
+  assert.ok(!JSON.stringify([out, diff]).includes(secret));
+});
+
 test("diff-only parts emit nothing in audit, not even tier missing; S1.handlers still reports the missing tier", (t) => {
   const out = runChecks(ctxOf(t, ["api"], { shape: "spa-api" }), { checks: null, audit: true });
   const s1 = out.results.filter((x) => x.id.startsWith("S1."));

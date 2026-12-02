@@ -19,6 +19,8 @@
 // - Treat Shapes as read-only: the scan state, its import graph and the Shapes read from files
 //   are shared by every check in the run.
 import { PART_IDS } from "../lib/part-ids.mjs";
+import { redact } from "../lib/secrets.mjs";
+import { result } from "./common.mjs";
 import * as s1 from "./s1-contract.mjs";
 import * as s3 from "./s3-errors.mjs";
 import * as s4 from "./s4-identity.mjs";
@@ -134,7 +136,20 @@ function plan(ctx, checks, modules, audit = false) {
   return { runnable, results, skipped };
 }
 
-/** Results of each module with a runnable part of the given kind, minus results of its parts that may not run. */
+/** One location-less UNVERIFIED per part in `allowed`, for a module whose call threw `err`. */
+function stopped(mod, allowed, err) {
+  // Redacted on its own, so a secret pattern cannot run on into the sentence around it.
+  const first = redact(String(err?.message ?? err).split(/\r?\n/)[0].trim().replace(/\.$/, ""));
+  const check = mod.CHECK.id;
+  return [...allowed].map((id) => result(id, "UNVERIFIED",
+    `UNVERIFIED (candidate): check ${check} stopped with an error (${first || "no message"}), so its parts are not checked; report this error to the WEBRIG maintainers.`,
+    { match: `${check} stopped with an error` }));
+}
+
+/**
+ * Results of each module with a runnable part of the given kind, minus results of its parts that
+ * may not run. A module that throws gives one UNVERIFIED per such part, and the others still run.
+ */
 function invoke(modules, runnable, diffOnly, call) {
   const out = [];
   for (const mod of modules) {
@@ -142,7 +157,14 @@ function invoke(modules, runnable, diffOnly, call) {
     const allowed = new Set(parts.filter((p) => (p.diffOnly === true) === diffOnly && runnable.has(p.id)).map((p) => p.id));
     if (!allowed.size) continue;
     const own = new Set(parts.map((p) => p.id));
-    for (const r of call(mod) ?? []) if (!own.has(r.id) || allowed.has(r.id)) out.push(r);
+    let got;
+    try {
+      got = call(mod) ?? [];
+    } catch (err) {
+      out.push(...stopped(mod, allowed, err));
+      continue;
+    }
+    for (const r of got) if (!own.has(r.id) || allowed.has(r.id)) out.push(r);
   }
   return out;
 }
