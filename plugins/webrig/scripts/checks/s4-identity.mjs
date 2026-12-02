@@ -31,10 +31,9 @@
 //   destructuring. identity.bindingPath null: one location-less UNVERIFIED (needs spec).
 // Each part gives one location-less PASS when it examined something and found nothing else.
 // Files are read only through the scan state's secret-gated lists (ctx.st).
-import { isSourceFile } from "../lib/files.mjs";
 import { redact } from "../lib/secrets.mjs";
-import { unverified, lineText, describe } from "./s1-routes.mjs";
-import { literal, reader, fileDoubt } from "./common.mjs";
+import { lineText, describe } from "./s1-routes.mjs";
+import { literal, reader, result, needsSpec, profileRef, eachFile } from "./common.mjs";
 
 const SPA = "S4.spa";
 const ISOLATION = "S4.isolation";
@@ -54,33 +53,8 @@ const isStr = (v) => typeof v === "string" && v !== "";
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const strList = (v) => (Array.isArray(v) ? v.filter(isStr) : isStr(v) ? [v] : []);
 
-/** An S4 result on the shared S1 builder; the reason passes through redact(). */
-const result = (id, status, reason, at = {}) => ({ ...unverified(redact(reason), at), id, status });
-
-/** One location-less UNVERIFIED (needs spec) about an identity.* profile key. */
-const needsSpec = (id, key, what) => result(id, "UNVERIFIED", `UNVERIFIED (needs spec): ${what}`, { match: key });
-
 /** A location for a finding in a file read by `read`. */
 const at = (info, line, match) => ({ repo: info.repo.id, file: info.rel, line, evidence: lineText(info.lines, line), match: redact(match) });
-
-/**
- * Runs `each(info)` over the source files of `scope` (Map repoId -> Set rel), pushing a file
- * doubt for an unreadable or partial file. True when a source file was in scope.
- */
-function eachFile(st, read, scope, id, what, out, each) {
-  let examined = false;
-  for (const repo of st.repos) {
-    for (const rel of scope.get(repo.id) ?? []) {
-      if (!isSourceFile(rel)) continue;
-      examined = true;
-      const info = read(repo, rel);
-      if (!info) { out.push(fileDoubt(id, repo, rel, false, what)); continue; }
-      each(info);
-      if (info.shapes.partial) out.push(fileDoubt(id, repo, rel, true, what));
-    }
-  }
-  return examined;
-}
 
 /** Every identifier an Expr names: path, idents, and those of its parts. */
 function namesOf(e, into = []) {
@@ -139,20 +113,10 @@ function keyedModules(ctx, keyedCalls, out) {
       out.push(needsSpec(ISOLATION, "identity.keyedCalls", "an identity.keyedCalls entry is not { module, methods, keyArg }, so its calls are not checked; give it a repoId:path module, a list of method names and a zero-based keyArg."));
       continue;
     }
-    const ref = st.refFiles(entry.module);
-    if (!ref?.repo) {
-      const known = ref && ctx.ws.repos.some((r) => r.id === ref.repoId);
-      out.push(needsSpec(ISOLATION, "identity.keyedCalls", known
-        ? `identity.keyedCalls module ${entry.module} is in repo ${ref.repoId}, which is not checked out, so its calls are not checked; check the repo out.`
-        : `identity.keyedCalls module ${entry.module} does not name a profiled repo, so its calls are not checked; write it as repoId:path with a repo id from the profile.`));
-      continue;
-    }
-    const files = ref.files.filter(isSourceFile);
-    if (!files.length) {
-      out.push(needsSpec(ISOLATION, "identity.keyedCalls", `identity.keyedCalls module ${entry.module} names no JS or TS file, so its calls are not checked; correct the module.`));
-      continue;
-    }
-    mods.push({ methods: new Set(methods), keyArg: entry.keyArg, abs: new Set(files.map((f) => st.absOf(ref.repo, f))) });
+    const ref = profileRef(ctx, ISOLATION, { key: "identity.keyedCalls", label: "identity.keyedCalls module", value: entry.module,
+      so: "its calls are not checked", sourceFix: "correct the module" }, out);
+    if (!ref) continue;
+    mods.push({ methods: new Set(methods), keyArg: entry.keyArg, abs: new Set(ref.files.map((f) => st.absOf(ref.repo, f))) });
   }
   return mods;
 }
@@ -246,15 +210,8 @@ function binding(ctx, read) {
   const out = [];
   const scope = new Map(st.repos.map((r) => [r.id, new Set()]));
   for (const value of refs) {
-    const ref = st.refFiles(value);
-    if (!ref?.repo) {
-      const known = ref && ctx.ws.repos.some((r) => r.id === ref.repoId);
-      out.push(needsSpec(BINDING, "identity.bindingPath", known
-        ? `identity.bindingPath ${value} is in repo ${ref.repoId}, which is not checked out, so tenant binding there is not checked; check the repo out.`
-        : `identity.bindingPath ${value} does not name a profiled repo, so tenant binding there is not checked; write it as repoId:glob with a repo id from the profile.`));
-      continue;
-    }
-    for (const f of ref.files) scope.get(ref.repo.id).add(f);
+    const ref = profileRef(ctx, BINDING, { key: "identity.bindingPath", value, so: "tenant binding there is not checked", form: "repoId:glob" }, out);
+    if (ref) for (const f of ref.files) scope.get(ref.repo.id).add(f);
   }
   const reason = (claim) => `UNVERIFIED (candidate): tenant binding reads the ${claim} claim, which the user can change; bind by the tenant id and the stored link instead.`;
   const examined = eachFile(st, read, scope, BINDING, "claim reads", out, (info) => {

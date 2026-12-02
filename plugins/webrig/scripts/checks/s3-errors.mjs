@@ -31,10 +31,9 @@
 //     UNVERIFIED (needs spec) naming the key (mapPath for the correlation candidate only).
 // Each part gives one location-less PASS when it examined something and found nothing else.
 // Files are read only through the scan state's secret-gated lists (ctx.st).
-import { isSourceFile } from "../lib/files.mjs";
 import { redact } from "../lib/secrets.mjs";
-import { unverified, lineText, describe } from "./s1-routes.mjs";
-import { literal, reader, fileDoubt } from "./common.mjs";
+import { lineText, describe } from "./s1-routes.mjs";
+import { literal, reader, fileDoubt, result, needsSpec, profileRef, eachFile } from "./common.mjs";
 
 const TEXT = "S3.message-text";
 const RENDER = "S3.render";
@@ -49,12 +48,6 @@ const BODY_CALLS = new Set(["json", "send"]);
 
 const isStr = (v) => typeof v === "string" && v !== "";
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-
-/** An S3 result on the shared S1 builder; the reason passes through redact(). */
-const result = (id, status, reason, at = {}) => ({ ...unverified(redact(reason), at), id, status });
-
-/** One location-less UNVERIFIED (needs spec) about an errors.* profile key. */
-const needsSpec = (id, key, what) => result(id, "UNVERIFIED", `UNVERIFIED (needs spec): ${what}`, { match: key });
 
 /** True for `x.message` / `x["message"]` (a path of two names or more ending in message). */
 const endsInMessage = (e) => e?.kind === "ident" && e.path.length >= 2 && e.path[e.path.length - 1] === "message";
@@ -77,20 +70,7 @@ function refOf(ctx, id, key, value, sink) {
     sink.push(needsSpec(id, key, `${key} is not set, so ${WHAT[key]} not checked; run scan or set ${key}.`));
     return null;
   }
-  const ref = ctx.st.refFiles(value);
-  if (!ref?.repo) {
-    const known = ref && ctx.ws.repos.some((r) => r.id === ref.repoId);
-    sink.push(needsSpec(id, key, known
-      ? `${key} ${value} is in repo ${ref.repoId}, which is not checked out, so ${WHAT[key]} not checked; check the repo out.`
-      : `${key} ${value} does not name a profiled repo, so ${WHAT[key]} not checked; write it as repoId:path with a repo id from the profile.`));
-    return null;
-  }
-  const files = ref.files.filter(isSourceFile);
-  if (!files.length) {
-    sink.push(needsSpec(id, key, `${key} ${value} names no JS or TS file, so ${WHAT[key]} not checked; correct ${key}.`));
-    return null;
-  }
-  return { repo: ref.repo, files };
+  return profileRef(ctx, id, { key, value, so: `${WHAT[key]} not checked`, sourceFix: `correct ${key}` }, sink);
 }
 
 const WHAT = {
@@ -135,40 +115,33 @@ function messageText(ctx, read) {
   const out = noPattern
     ? [needsSpec(TEXT, "errors.alCodePattern", "errors.alCodePattern is not set while errors.alCodeSource is message-prefix, so a parse of the code prefix cannot be told from message-text matching; set it to the pattern that reads the code prefix.")]
     : [];
-  let examined = false;
-  for (const repo of st.repos) {
-    for (const rel of scope.get(repo.id)) {
-      if (!isSourceFile(rel)) continue;
-      examined = true;
-      const info = read(repo, rel);
-      if (!info) { out.push(fileDoubt(TEXT, repo, rel, false, "message-text matches")); continue; }
-      const found = [];
-      const fail = (line, match, doubt = false) => found.push({ line, match, doubt });
-      for (const c of info.shapes.compares) {
-        if ((endsInMessage(c.left) && isText(c.right)) || (endsInMessage(c.right) && isText(c.left))) {
-          fail(c.line, `${describe(c.left)} ${c.op} ${describe(c.right)}`);
-        }
+  const examined = eachFile(st, read, scope, TEXT, "message-text matches", out, (info) => {
+    const { repo, rel } = info;
+    const found = [];
+    const fail = (line, match, doubt = false) => found.push({ line, match, doubt });
+    for (const c of info.shapes.compares) {
+      if ((endsInMessage(c.left) && isText(c.right)) || (endsInMessage(c.right) && isText(c.left))) {
+        fail(c.line, `${describe(c.left)} ${c.op} ${describe(c.right)}`);
       }
-      for (const call of info.shapes.calls) {
-        const name = call.callee[call.callee.length - 1];
-        if (!MATCHERS.has(name)) continue;
-        // The receiver ends in .message: err.message.includes(…), (await f()).message.match(…).
-        const before = call.callee.slice(0, -1);
-        const onMessage = before[before.length - 1] === "message" && (before.length >= 2 || call.receiver !== undefined);
-        if (!onMessage && !call.args.some(endsInMessage)) continue;
-        if (pattern !== null && allowedRegex(call, info.shapes, pattern)) continue;
-        fail(call.line, callText(call), noPattern && (name === "match" || name === "test"));
-      }
-      found.sort((a, b) => a.line - b.line);
-      for (const f of found) {
-        const at = { repo: repo.id, file: rel, line: f.line, evidence: lineText(info.lines, f.line), match: redact(f.match) };
-        out.push(f.doubt
-          ? result(TEXT, "UNVERIFIED", "UNVERIFIED (candidate): this match or test on the error message may parse the code prefix, but errors.alCodePattern is not set, so it is not checked; set errors.alCodePattern.", at)
-          : result(TEXT, "FAIL", "Error handling matches on translatable message text; match on the error code instead.", at));
-      }
-      if (info.shapes.partial) out.push(fileDoubt(TEXT, repo, rel, true, "message-text matches"));
     }
-  }
+    for (const call of info.shapes.calls) {
+      const name = call.callee[call.callee.length - 1];
+      if (!MATCHERS.has(name)) continue;
+      // The receiver ends in .message: err.message.includes(…), (await f()).message.match(…).
+      const before = call.callee.slice(0, -1);
+      const onMessage = before[before.length - 1] === "message" && (before.length >= 2 || call.receiver !== undefined);
+      if (!onMessage && !call.args.some(endsInMessage)) continue;
+      if (pattern !== null && allowedRegex(call, info.shapes, pattern)) continue;
+      fail(call.line, callText(call), noPattern && (name === "match" || name === "test"));
+    }
+    found.sort((a, b) => a.line - b.line);
+    for (const f of found) {
+      const at = { repo: repo.id, file: rel, line: f.line, evidence: lineText(info.lines, f.line), match: redact(f.match) };
+      out.push(f.doubt
+        ? result(TEXT, "UNVERIFIED", "UNVERIFIED (candidate): this match or test on the error message may parse the code prefix, but errors.alCodePattern is not set, so it is not checked; set errors.alCodePattern.", at)
+        : result(TEXT, "FAIL", "Error handling matches on translatable message text; match on the error code instead.", at));
+    }
+  });
   if (!out.length && examined) {
     out.push(result(TEXT, "PASS", "No error handling matches on message text.", { match: "no message-text matching" }));
   }
