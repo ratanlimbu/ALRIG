@@ -360,6 +360,16 @@ test("a malformed repos still blocks writes to the profile's secret files, under
   }
 });
 
+test("a malformed workspaceRoot still blocks writes to the profile's secret files", (t) => {
+  const { root } = profiled(t, { workspaceRoot: 5, secrets: { files: ["config/prod.json"] } });
+  const r = guard(root, ...write(root, "config/prod.json", "{}"));
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /^This edit writes to prod\.json, which is a secret file\./);
+  assert.match(r.stderr, /cannot be applied \(workspaceRoot must be a path\)/, "the profile notice comes with the block");
+  assert.equal(guard(root, ...edit(root, "config/prod.json", "", "{}")).code, 2);
+  assert.equal(guard(root, ...write(root, "config/other.json", "{}")).code, 0);
+});
+
 test("a profile notice is shown with the block when the same call blocks, and not again", (t) => {
   const profile = { ...FORBIDDEN_PROFILE, forbidden: [{ id: "bad", rule: "r", pattern: "([", in: ["spa"] },
     FORBIDDEN_PROFILE.forbidden[0]] };

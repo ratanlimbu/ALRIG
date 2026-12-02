@@ -237,7 +237,7 @@ clean static result, not a full review.
 The static runner also runs the static parts of S1, S3, S4 and S5. Diff-only parts report nothing
 in `audit`. A part the shape excludes, or a part whose tier the shape does not list (for a custom shape, a
 tier no repo profiles), is listed in the output's `skipped` field with its reason; it is not a
-result. A part whose tier the shape lists but no repo holds gives an `UNVERIFIED (tier missing)`
+result. A part not built yet is listed there too, but only when `--checks` names its check. A part whose tier the shape lists but no repo holds gives an `UNVERIFIED (tier missing)`
 result instead.
 
 | Part | What it checks |
@@ -258,7 +258,7 @@ Two profile keys are new (see [`docs/webrig/PROFILE.md`](docs/webrig/PROFILE.md)
 
 | Key | Source | Default | Meaning |
 |---|---|---|---|
-| `contract.basePath` | detected | `null` | Prefix removed from handler paths before they are matched to routes, such as `/api`; with `null`, the OpenAPI `servers[0].url` path is used. |
+| `contract.basePath` | set by hand | `null` | Prefix removed from handler paths before they are matched to routes, such as `/api`. `/webrig:scan` does not propose it; with `null`, the path of the OpenAPI `servers[0].url` is used. |
 | `errors.codesExport` | asked | `null` | Name of the export under `errors.codesPath` that holds the API error codes, such as `ErrorCodes`; with `null`, the render check is `UNVERIFIED`. |
 
 Known limits (v0.2a static parts):
@@ -267,6 +267,7 @@ Known limits (v0.2a static parts):
 - S1: `app.use(PREFIX, router)` with an imported `PREFIX`, or any other identifier the file does not declare with a string or template value, is read as a mount with no prefix.
 - S1: a prefix that is a template with substitutions, an array, a regular expression, a concatenation that starts with a string, or a `PREFIX` the file declares with a string or template value gives `UNVERIFIED (candidate)`.
 - S3: codes rendered only as JSX text or JSX attribute strings are not seen.
+- S3: codes referenced through computed keys (`[ErrorCode.X]`) or member references are not seen as rendered.
 - S4: a token stored under a plain string key is caught only when the stored value's identifier looks like a token.
 - S4: a re-exported store module is not followed.
 - S5: type-only imports of a backend package count as imports.

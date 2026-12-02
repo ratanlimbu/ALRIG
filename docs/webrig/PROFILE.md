@@ -9,6 +9,7 @@ The **Source** column says where a value comes from in v0.1:
 - **detected**: `/webrig:scan` proposes it from the files and shows the evidence; you confirm it.
 - **asked**: only a person knows it, so `/webrig:scan` asks. It stays `null` or empty until you answer.
 - **defaulted**: an absent key takes the default shown; nothing is written for it.
+- **set by hand**: `/webrig:scan` neither proposes nor asks for it; you write it in the profile when you need it.
 
 A missing key never stops WEBRIG. The check that needs it reports `UNVERIFIED` and the profile
 tells you the value it recommends ([section 9.3](DESIGN.md#93-detection-order-webrigscan-existing-projects)).
@@ -62,7 +63,7 @@ Contoso example: `{ "id": "no-bc-from-browser", "source": "D4", "kind": "pattern
 | `contract.path` | detected | `null` | Folder of the shared contract, such as `web:src/contract`. |
 | `contract.style` | detected | `null` | `openapi`, `route-calls` or `route-table`; anything else makes the route parts `UNVERIFIED`. |
 | `contract.routeFunction`, `routesExport`, `sharedBy`, `handlersPath`, `responseValidation`, `compatibilityWindow` | asked | `null` | Details of how routes are declared and shared; `handlersPath` is a list of globs where handlers live. |
-| `contract.basePath` | detected | `null` | Prefix removed from handler paths before they are matched to routes, such as `/api`; with `null`, the OpenAPI `servers[0].url` path is used. |
+| `contract.basePath` | set by hand | `null` | Prefix removed from handler paths before they are matched to routes, such as `/api`. `/webrig:scan` does not propose it; with `null`, the path of the OpenAPI `servers[0].url` is used. |
 | `bc.apps` | asked | `[]` | Each `{ repo, role, apiGroups, surface, minSupported, capabilityProbe }`; `role` is `data-plane`, `control-plane`, `partner` or `bc-standard`. |
 | `bc.clientPath`, `bc.rowTypesPath` | asked | `null` | The module that calls Business Central, and the typed rows drift is compared against. |
 | `bc.retryOwner`, `bc.bulkhead`, `bc.apiVersions` | asked | `null`, `null`, `["v2.0"]` | `retryOwner` is `client`, `caller` or `queue`. |

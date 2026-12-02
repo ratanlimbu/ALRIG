@@ -18,8 +18,8 @@ in CI, with no Claude and no tokens. The plugin version stays 0.1.0 until v0.2 i
   <path>`): ids, titles and status from Markdown and HTML architecture sources and ADR folders.
   Detection uses it too.
 - **`skipped`** in JSON and SARIF output: parts the shape excludes, parts whose tier the shape does not
-  list (for a custom shape, a tier no repo profiles), and parts not built yet, each with its
-  reason. They are not results; a listed tier that no repo holds gives `UNVERIFIED (tier missing)`.
+  list (for a custom shape, a tier no repo profiles), and parts not built yet (only when `--checks`
+  names their check), each with its reason. They are not results; a listed tier that no repo holds gives `UNVERIFIED (tier missing)`.
 - **Profile keys** `contract.basePath` and `errors.codesExport`.
 - **Source shapes backed by TypeScript**: the checks read the project's own TypeScript compiler
   when its `node_modules` has one; without it, a dependency-free token recogniser gives the same
