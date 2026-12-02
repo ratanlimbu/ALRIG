@@ -12,7 +12,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadProfile, openWorkspace, pathKey } from "./lib/profile.mjs";
 import {
-  isGitRepo, isShallow, showPrefix, revParse, defaultBranch, mergeBase, addWorktree, removeWorktree, renamesSince, changedLines,
+  isGitRepo, isShallow, showPrefix, revParse, defaultBranch, mergeBase, addWorktree, removeWorktree, renamesSince, changedLines, atDefaultTip,
 } from "./lib/git.mjs";
 import { classify, classifyAudit } from "./lib/classify.mjs";
 import { assignFingerprints } from "./lib/fingerprint.mjs";
@@ -64,7 +64,7 @@ const effective = (ws, rules) => ({ ...ws, profile: { ...ws.profile, ...rules } 
 
 /**
  * The context the checks run with (checks/index.mjs). `paired` says whether a sibling repo is
- * checked out at a paired branch; every repo counts as paired until pairing is resolved.
+ * checked out at a paired branch (the runner passes pairedRepos); every repo counts as paired by default.
  * @param {Workspace} ws with the rules applied
  * @param {(repoId: string) => boolean} [paired]
  */
@@ -94,6 +94,25 @@ export function collect(ws, rules, opts = {}) {
   const checked = runChecks(ctx, { checks, ...(opts.modules ? { modules: opts.modules } : {}) });
   results.push(...checked.results);
   return { results: assignFingerprints(results), skipped: checked.skipped };
+}
+
+/**
+ * Section 17 pairing: the profile's own repo and a repo named by --ref are paired; any other repo
+ * is paired unless its checkout's HEAD is at its default branch tip. Memoised per repo id.
+ * @param {Workspace} ws the head workspace
+ * @param {string|null} ownId the profile's own repo id
+ * @param {Record<string, string>} refs the --ref pairs
+ * @returns {(repoId: string) => boolean}
+ */
+function pairedRepos(ws, ownId, refs) {
+  const memo = new Map();
+  return (id) => {
+    if (!memo.has(id)) {
+      const repo = ws.repos.find((r) => r.id === id);
+      memo.set(id, id === ownId || Object.hasOwn(refs, id) || !repo?.exists || !atDefaultTip(repo.root));
+    }
+    return memo.get(id);
+  };
 }
 
 // ---------------------------------------------------------------- arguments
@@ -338,7 +357,8 @@ function run(values, temp) {
   if (values.mode === "audit") {
     const headWs = openWorkspace(profilePath, head.profile, { repoOverrides: headRootsOf(natural) });
     const rules = rulesOf(head.profile);
-    const { results, skipped } = collect(headWs, rules, narrow);
+    const paired = pairedRepos(headWs, ownRepo(headWs)?.id ?? null, pairs.ref);
+    const { results, skipped } = collect(headWs, rules, { ...narrow, paired });
     return finish(headWs, "audit", {}, classifyAudit(results, acceptedSet(rules)), skipped, rules);
   }
 
@@ -431,8 +451,10 @@ function run(values, temp) {
   }
   const notTopResults = [...notTop].map(([id, reason]) => locationless("profile.stale", "UNVERIFIED", reason, id));
 
-  // One scan state per tree, shared by the head (or base) run and the diff-only parts.
-  const headCtx = checkContext(effective(headWs, rules));
+  // One scan state per tree, shared by the head (or base) run and the diff-only parts. The base
+  // run takes the head's pairing, so a finding keeps its status across the two runs.
+  const paired = pairedRepos(headWs, profileRepoId, pairs.ref);
+  const headCtx = checkContext(effective(headWs, rules), paired);
   const collected = collect(headWs, rules, { ...narrow, ctx: headCtx });
   const headResults = [...noBaseResults, ...notTopResults, ...changedResults, ...collected.results];
   const compared = Object.keys(baseRoots).filter(inHead);
@@ -453,7 +475,7 @@ function run(values, temp) {
       // A repo without a base is not compared: its findings all count as new.
       repos: opened.repos.map((r) => (compared.includes(r.id) ? r : { ...r, exists: false })),
     };
-    const baseCtx = checkContext(effective(baseWs, rules));
+    const baseCtx = checkContext(effective(baseWs, rules), paired);
     baseResults = collect(baseWs, rules, { ...narrow, ctx: baseCtx }).results;
     // Diff-only parts compare the head with the base; their findings join the head results only.
     const diffOnly = runDiffChecks(headCtx, baseCtx, { changed, renames }, { checks: narrow.checks });

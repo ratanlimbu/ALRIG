@@ -25,16 +25,24 @@ const isStr = (v) => typeof v === "string" && v !== "";
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
-/** Section 6.2: `{name}` and `:name` become `:param`, `//` collapses, a trailing `/` is dropped (except for `/`); case is kept. */
+const PARAM_SEGMENT = /^(?:\{[^/{}]*\}|:\w+)$/;
+
+/**
+ * Section 6.2: a whole segment `{name}` or `:name` becomes `:param` (`/things:batchGet` and
+ * `/:id.json` stay as written), a query string is dropped, `//` collapses, a trailing `/` is
+ * dropped (except for `/`); case is kept. Contract routes and handler paths both go through it.
+ */
 export function normalisePath(p) {
-  const s = String(p).replace(/\{[^/{}]*\}/g, ":param").replace(/:\w+/g, ":param").replace(/\/{2,}/g, "/");
+  const s = String(p).replace(/\?.*$/s, "").split("/").map((seg) => (PARAM_SEGMENT.test(seg) ? ":param" : seg)).join("/")
+    .replace(/\/{2,}/g, "/");
   return s.length > 1 && s.endsWith("/") ? s.slice(0, -1) : s;
 }
 
 /** Section 6.2: the method upper-cased. */
 export const normaliseMethod = (m) => String(m).toUpperCase();
 
-function unverified(reason, at = {}) {
+/** An S1.handlers UNVERIFIED result; `at` gives repo, file, line, evidence and match (each null when left out). */
+export function unverified(reason, at = {}) {
   return { id: ID, status: "UNVERIFIED", reason, repo: at.repo ?? null, file: at.file ?? null, line: at.line ?? null,
     evidence: at.evidence ?? null, match: at.match ?? null };
 }
@@ -43,7 +51,7 @@ function unverified(reason, at = {}) {
 const needsSpec = (key, what) => unverified(`UNVERIFIED (needs spec): ${redact(what)}`, { match: key });
 
 /** The trimmed, redacted, clipped text of a 1-based line, for evidence. */
-function lineText(lines, line) {
+export function lineText(lines, line) {
   return line ? clip(redact((lines[line - 1] ?? "").trim()), MAX_EVIDENCE) : null;
 }
 

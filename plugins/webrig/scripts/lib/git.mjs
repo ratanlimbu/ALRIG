@@ -48,6 +48,16 @@ export function defaultBranch(root) {
   return null;
 }
 
+/**
+ * True when the checkout at `root` has HEAD at its default branch tip (section 17: a sibling
+ * there, with no --ref, is unpaired). False when either commit cannot be resolved.
+ */
+export function atDefaultTip(root) {
+  const branch = defaultBranch(root);
+  const head = revParse(root, "HEAD");
+  return head !== null && branch !== null && head === revParse(root, branch);
+}
+
 export function mergeBase(root, ref) {
   const r = git(["merge-base", "HEAD", ref], root);
   return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : null;

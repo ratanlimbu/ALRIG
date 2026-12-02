@@ -19,9 +19,10 @@
 // - Treat Shapes as read-only: the scan state, its import graph and the Shapes read from files
 //   are shared by every check in the run.
 import { PART_IDS } from "../lib/part-ids.mjs";
+import * as s1 from "./s1-contract.mjs";
 
 /** Registered check modules, in check order. */
-export const MODULES = [];
+export const MODULES = [s1];
 
 const ALL = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"];
 

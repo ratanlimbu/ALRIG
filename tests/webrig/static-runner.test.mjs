@@ -320,7 +320,8 @@ test("--checks S1 lists each unbuilt S1 part as skipped and skips invariants unl
   assert.equal(byId(both.out, "invariant.redis-iface").length, 1);
   const plain = run(p.profilePath);
   assert.equal(plain.out.results.filter((x) => /^S\d\./.test(x.id)).length, 0);
-  assert.deepEqual(plain.out.skipped, []);
+  // The default run takes every registered part: S1.handlers reads the contract tier, which no repo profiles.
+  assert.deepEqual(plain.out.skipped, [{ id: "S1.handlers", reason: "S1.handlers does not apply because no repo profiles the contract tier." }]);
 });
 
 test("--checks S1 on the integration shape exits 0 and lists the S1 parts as skipped", (t) => {
@@ -597,4 +598,41 @@ test("a shallow sibling reports its failures UNVERIFIED, naming the missing base
   assert.deepEqual(f.map((x) => [x.status, x.file, x.line]), [["UNVERIFIED", "src/app.ts", 1]]);
   assert.match(f[0].reason, /^Repo web is a shallow clone, so this finding is not judged against a base; fetch its full history and run again \(the finding: This text matches/);
   assert.equal(r.out.bases.web, undefined);
+});
+
+test("S1: a sibling at its default tip with no --ref makes a route with no handler UNVERIFIED (sibling not paired); --ref makes it FAIL", (t) => {
+  const ws = tempDir("wr-run-", t);
+  const web = join(ws, "web");
+  const api = join(ws, "api");
+  const table = (...paths) => `export const routes = [\n${paths.map((p) => `  { method: "GET", path: "${p}" },`).join("\n")}\n];\n`;
+  const profile = { schemaVersion: 1, shape: "spa-api",
+    repos: [{ id: "web", path: ".", tiers: ["spa", "contract"] }, { id: "api", path: "../api", tiers: ["api"] }],
+    contract: { path: "web:src/contract.ts", style: "route-table", routesExport: "routes", handlersPath: ["api:src/routes/**"], basePath: "/api" },
+    invariants: [], forbidden: [], ci: { format: "json" } };
+  initRepo(web, { ...IGNORE, ".claude/webrig.json": JSON.stringify(profile, null, 2), "src/contract.ts": table("/orders/{id}") });
+  initRepo(api, { ...IGNORE,
+    "src/server.ts": 'import express from "express";\nimport orders from "./routes/orders";\nconst app = express();\napp.use("/api", orders);\n',
+    "src/routes/orders.ts": 'import { Router } from "express";\nconst r = Router();\nr.get("/orders/:id", h);\nexport default r;\n' });
+  git(api, "checkout", "-q", "-b", "paired");
+  writeTree(api, { "src/routes/notes.ts": "export const note = 1;\n" });
+  commitAll(api, "paired change");
+  git(api, "checkout", "-q", "main");
+  git(web, "checkout", "-q", "-b", "feature");
+  writeTree(web, { "src/contract.ts": table("/orders/{id}", "/invoices") });
+  commitAll(web, "a route whose handler is in the paired api branch");
+  const profilePath = join(web, ".claude", "webrig.json");
+
+  const unpaired = run(profilePath);
+  assert.equal(unpaired.code, 0, unpaired.stderr);
+  const s1 = byId(unpaired.out, "S1.handlers");
+  assert.deepEqual(s1.map((x) => [x.status, x.repo, x.file, x.line, x.new]), [["UNVERIFIED", "web", "src/contract.ts", 3, true]]);
+  assert.match(s1[0].reason, /^UNVERIFIED \(sibling not paired\): .*--ref api=<branch>/);
+
+  const paired = run(profilePath, ["--ref", "api=paired"]);
+  assert.equal(paired.code, 1, paired.stderr);
+  assert.deepEqual(byId(paired.out, "S1.handlers").map((x) => [x.status, x.file, x.line, x.new, x.reason]),
+    [["FAIL", "src/contract.ts", 3, true, "Route GET /invoices in the contract has no handler; add the handler or remove the route."]]);
+
+  const audit = run(profilePath, ["--mode", "audit"]);
+  assert.deepEqual(byId(audit.out, "S1.handlers").map((x) => x.status), ["UNVERIFIED"]);
 });

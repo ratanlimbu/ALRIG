@@ -1,0 +1,354 @@
+// S1 contract check: contract routes matched to Express-style handlers (DESIGN.md 6.2 S1, 17).
+// Node 22+, no dependencies. Check module of checks/index.mjs; routes come from s1-routes.mjs.
+//
+// handlersOf(ctx) -> { handlers, unverified }
+// - handlers: { key: "GET /orders/:param", method, path, repo, file, line } for each
+//   `<app|router>.<get|post|put|patch|delete|all>(<literal path>, …)` call in a file under
+//   contract.handlersPath, once per path its router is mounted at. The path joins the prefixes of
+//   the nested `use(<prefix>, router)` mounts above it, is normalised, and has the contract's base
+//   path stripped (segment by segment, a `:param` base segment matching any one segment; a path
+//   outside the base path is kept as is). `all` has method "ALL".
+// - Mounts are searched in every source file of the repos holding `api`. A router reference is
+//   followed through the file's import bindings (or `require`), the import graph edge with the
+//   same specifier, and the target file's export, to a variable created by `Router()`,
+//   `express.Router()` or `new Router()`. `app` (or a variable created by `express()`) is the root.
+// - unverified: S1.handlers results for what could not be read: a runtime-built path or prefix,
+//   a router never mounted, an unreadable handler file, and handlersPath not set.
+//
+// run(ctx) gives the S1.handlers results: FAIL for a route with no handler (at the route) and for
+// a handler with no route (at the handler), UNVERIFIED (sibling not paired) instead when the side
+// that would hold the counterpart is an unpaired sibling (ctx.paired), and one location-less PASS
+// when everything matches and nothing is UNVERIFIED.
+import { shapesOf } from "../lib/js-shapes.mjs";
+import { isSourceFile } from "../lib/files.mjs";
+import { redact } from "../lib/secrets.mjs";
+import { routesOf, normalisePath, normaliseMethod, unverified, lineText } from "./s1-routes.mjs";
+
+const ID = "S1.handlers";
+
+export const CHECK = { id: "S1", parts: [{ id: ID, tiers: ["contract", "api"], diffOnly: false }] };
+
+const HANDLER_METHODS = new Set(["get", "post", "put", "patch", "delete", "all"]);
+const ROUTER_CALLEES = new Set(["Router", "express.Router"]);
+// Re-exports followed before a reference is given up on.
+const MAX_HOPS = 16;
+
+const isStr = (v) => typeof v === "string" && v !== "";
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const holdsApi = (repo) => repo.tiers.includes("api") || Object.hasOwn(repo.tierPaths, "api");
+const isRequire = (e) => e?.kind === "call" && e.callee.length === 1 && e.callee[0] === "require" && e.args[0]?.kind === "string";
+
+/** The literal string of an Expr: a string, or a template with no substitution; else null. */
+function literal(e) {
+  if (e?.kind === "string") return e.value;
+  if (e?.kind === "template" && e.quasis.length === 1) return e.quasis[0];
+  return null;
+}
+
+/** A short, stable text for a path argument built at runtime. */
+function describe(e) {
+  if (e?.kind === "template") return e.quasis.join("${…}");
+  if (e?.kind === "ident") return e.path.join(".");
+  if (e?.kind === "call") return `${e.callee.join(".")}(…)`;
+  return "…";
+}
+
+/** Section 6.2 path joined from a mount prefix and a handler path, normalised. */
+const joinPath = (prefix, path) => normalisePath(`/${prefix}/${path}`);
+
+/** `path` with the normalised base path removed from its start, segment by segment; else `path`. */
+function stripBase(path, base) {
+  if (base === "") return path;
+  const b = base.split("/");
+  const p = path.split("/");
+  if (p.length < b.length) return path;
+  for (let i = 1; i < b.length; i++) {
+    if (b[i] === ":param" ? p[i] === "" : b[i] !== p[i]) return path;
+  }
+  return "/" + p.slice(b.length).join("/");
+}
+
+/** The S1.handlers UNVERIFIED (needs spec) about contract.handlersPath. */
+const needsSpec = (what) => unverified(`UNVERIFIED (needs spec): ${redact(what)}`, { match: "contract.handlersPath" });
+
+/**
+ * Handlers and why some could not be read, for a base path already normalised.
+ * `read` is false when no handler file could be named, so no route can be judged missing.
+ */
+function findHandlers(ctx, basePath) {
+  const st = ctx.st;
+  const out = { handlers: [], unverified: [], read: false };
+  const contract = isObj(ctx.ws.profile?.contract) ? ctx.ws.profile.contract : {};
+  const hp = typeof contract.handlersPath === "string" ? [contract.handlersPath] : contract.handlersPath;
+  if (!Array.isArray(hp) || !hp.some(isStr)) {
+    out.unverified.push(needsSpec("contract.handlersPath is not set, so no handler is read; run scan or set it to the globs where the API handlers live."));
+    return out;
+  }
+
+  // Handler files, by repo id then rel.
+  const handlerFiles = new Map();
+  for (const entry of hp.filter(isStr)) {
+    const ref = st.refFiles(entry);
+    if (!ref?.repo) {
+      out.unverified.push(needsSpec(`contract.handlersPath entry ${entry} does not name a profiled repo that exists, so its handlers are not read; write it as repoId:glob with a repo id from the profile.`));
+      continue;
+    }
+    if (!handlerFiles.has(ref.repo.id)) handlerFiles.set(ref.repo.id, { repo: ref.repo, rels: new Set() });
+    for (const rel of ref.files) if (isSourceFile(rel)) handlerFiles.get(ref.repo.id).rels.add(rel);
+  }
+  if (![...handlerFiles.values()].some((h) => h.rels.size)) {
+    out.unverified.push(needsSpec("contract.handlersPath names no JS or TS file, so no handler is read; correct contract.handlersPath."));
+    return out;
+  }
+  out.read = true;
+  const isHandlerFile = (repo, rel) => handlerFiles.get(repo.id)?.rels.has(rel) === true;
+
+  const graph = st.getGraph();
+  /** Per file: its Shapes, lines, and the routers and apps it creates; null when unreadable. */
+  const infos = new Map();
+  const infoOf = (repo, rel) => {
+    const k = `${repo.id}\u0000${rel}`;
+    if (infos.has(k)) return infos.get(k);
+    const text = st.readSource(repo, rel);
+    let info = null;
+    if (text !== null) {
+      const shapes = shapesOf(text, st.tsFor(repo));
+      const routers = new Map();
+      const apps = new Map();
+      for (const a of shapes.assigns) {
+        if (a.target.length !== 1 || a.value.kind !== "call" || a.value.receiver) continue;
+        const callee = a.value.callee.join(".");
+        if (ROUTER_CALLEES.has(callee)) routers.set(a.target[0], a.line);
+        else if (callee === "express") apps.set(a.target[0], a.line);
+      }
+      info = { repo, rel, abs: st.absOf(repo, rel), shapes, routers, apps, lines: text.split(/\r\n|\r|\n/) };
+    }
+    infos.set(k, info);
+    return info;
+  };
+
+  /** Router or app nodes, by id. */
+  const nodes = new Map();
+  const node = (info, name, kind, line) => {
+    const id = `${info.repo.id}:${info.rel}#${name}`;
+    if (!nodes.has(id)) nodes.set(id, { id, kind, name, line, info });
+    return nodes.get(id);
+  };
+  const localNode = (info, name) => {
+    if (info.routers.has(name)) return node(info, name, "router", info.routers.get(name));
+    if (info.apps.has(name)) return node(info, name, "app", info.apps.get(name));
+    return null;
+  };
+
+  /** The node an export of the file an import names resolves to, else null. */
+  const viaImport = (info, specifier, name, hops) => {
+    if (hops > MAX_HOPS) return null;
+    const edge = (graph.get(info.abs) ?? []).find((e) => e.specifier === specifier && e.target.kind === "file");
+    const at = edge ? st.where.get(edge.target.path) : null;
+    const target = at ? infoOf(at.repo, at.rel) : null;
+    if (!target) return null;
+    // `require(x)` and `import * as x` read the whole module: its default (module.exports).
+    const value = target.shapes.exports.get(name === "*" ? "default" : name);
+    if (!value) return null;
+    if (value.kind === "call" && !isRequire(value)) {
+      const assign = target.shapes.assigns.find((a) => a.value === value && a.target.length === 1);
+      return assign ? localNode(target, assign.target[0]) : null;
+    }
+    return resolve(target, value, hops + 1);
+  };
+
+  /** The router or app node an expression names, followed through imports; else null. */
+  const resolve = (info, e, hops = 0) => {
+    if (isRequire(e)) return viaImport(info, e.args[0].value, "*", hops);
+    if (e?.kind !== "ident" || e.path.length > 2) return null;
+    const [name, member] = e.path;
+    if (member === undefined) {
+      const local = localNode(info, name);
+      if (local) return local;
+    }
+    const binding = info.shapes.bindings.find((b) => b.local === name);
+    if (binding) {
+      if (member === undefined) return viaImport(info, binding.specifier, binding.imported, hops);
+      return binding.imported === "*" ? viaImport(info, binding.specifier, member, hops) : null;
+    }
+    // A local `const orders = require("./orders")`.
+    const assign = info.shapes.assigns.find((a) => a.target.length === 1 && a.target[0] === name && isRequire(a.value));
+    if (assign) return viaImport(info, assign.value.args[0].value, member ?? "*", hops);
+    // `app` passed in or declared elsewhere: the application itself.
+    return member === undefined && name === "app" ? node(info, name, "app", null) : null;
+  };
+
+  // Files to search: every source file of the repos holding `api`, plus the handler files.
+  const scan = [];
+  for (const repo of st.repos.filter(holdsApi)) for (const rel of st.filesOf(repo)) if (isSourceFile(rel)) scan.push([repo, rel]);
+  for (const { repo, rels } of handlerFiles.values()) {
+    for (const rel of rels) if (!holdsApi(repo)) scan.push([repo, rel]);
+  }
+
+  const mounts = [];
+  const sites = [];
+  for (const [repo, rel] of scan) {
+    const handlerFile = isHandlerFile(repo, rel);
+    const info = infoOf(repo, rel);
+    const at = { repo: repo.id, file: rel };
+    if (!info) {
+      if (handlerFile) {
+        out.unverified.push(unverified("UNVERIFIED (candidate): this handler file cannot be read, so its handlers are not read; check that it is smaller than 2 MB.",
+          { ...at, match: `${repo.id}:${rel}` }));
+      }
+      continue;
+    }
+    const receivers = new Map();
+    const receiver = (name) => {
+      if (!receivers.has(name)) receivers.set(name, resolve(info, { kind: "ident", path: [name] }));
+      return receivers.get(name);
+    };
+    for (const call of info.shapes.calls) {
+      if (call.receiver || call.callee.length !== 2 || !call.args.length) continue;
+      const [recv, method] = call.callee;
+      if (method === "use") {
+        const parent = receiver(recv);
+        if (!parent) continue;
+        const prefix = literal(call.args[0]);
+        let children = call.args.slice(1);
+        let runtime = false;
+        if (prefix === null) {
+          const first = resolve(info, call.args[0]);
+          if (first?.kind === "router") children = call.args;
+          else if (call.args.length > 1) runtime = true;
+          else continue;
+        }
+        const mounted = children.map((a) => resolve(info, a)).filter((n) => n?.kind === "router");
+        for (const child of mounted) mounts.push({ parent: parent.id, child: child.id, prefix: runtime ? null : prefix ?? "" });
+        if (runtime && mounted.length) {
+          out.unverified.push(unverified("UNVERIFIED (candidate): this use() prefix is built at runtime, so the paths of the router it mounts are not known; write the prefix as a string literal.",
+            { ...at, line: call.line, evidence: lineText(info.lines, call.line), match: redact(`use(${describe(call.args[0])})`) }));
+        }
+      } else if (HANDLER_METHODS.has(method) && handlerFile && call.args.length >= 2) {
+        const owner = receiver(recv);
+        if (!owner) continue;
+        const raw = literal(call.args[0]);
+        const m = normaliseMethod(method);
+        if (raw === null) {
+          out.unverified.push(unverified(`UNVERIFIED (candidate): the path of this ${method} handler is built at runtime, so it is not matched to a contract route; write the path as a string literal.`,
+            { ...at, line: call.line, evidence: lineText(info.lines, call.line), match: redact(`${m} ${describe(call.args[0])}`) }));
+          continue;
+        }
+        sites.push({ owner, method: m, raw, at: { ...at, line: call.line } });
+      }
+    }
+    if (handlerFile && info.shapes.partial) {
+      out.unverified.push(unverified("UNVERIFIED (candidate): reading this handler file stopped early, so handlers after that point may be missing; reduce the nesting depth of the file.",
+        { ...at, match: `${repo.id}:${rel}` }));
+    }
+  }
+
+  // The prefixes each node is reachable at from an app: "" for an app, null for a runtime prefix.
+  const memo = new Map();
+  const prefixesOf = (id, stack = new Set()) => {
+    if (memo.has(id)) return memo.get(id);
+    if (nodes.get(id).kind === "app") return [""];
+    if (stack.has(id)) return [];
+    stack.add(id);
+    const found = [];
+    for (const m of mounts) {
+      if (m.child !== id) continue;
+      for (const p of prefixesOf(m.parent, stack)) found.push(p === null || m.prefix === null ? null : `${p}/${m.prefix}`);
+    }
+    stack.delete(id);
+    const list = [...new Set(found)];
+    memo.set(id, list);
+    return list;
+  };
+
+  const unmounted = new Set();
+  const seen = new Set();
+  for (const s of sites) {
+    const prefixes = prefixesOf(s.owner.id);
+    if (!prefixes.length) { unmounted.add(s.owner); continue; }
+    for (const p of prefixes) {
+      if (p === null) continue;
+      const path = stripBase(joinPath(p, s.raw), basePath);
+      const key = `${s.method} ${path}`;
+      const k = `${key}\u0000${s.at.repo}\u0000${s.at.file}\u0000${s.at.line}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.handlers.push({ key, method: s.method, path, repo: s.at.repo, file: s.at.file, line: s.at.line });
+    }
+  }
+  for (const n of unmounted) {
+    out.unverified.push(unverified(`UNVERIFIED (router not mounted): router ${n.name} is not mounted with use() on the app, so its handlers are not matched to contract routes; mount it or move it out of contract.handlersPath.`,
+      { repo: n.info.repo.id, file: n.info.rel, line: n.line, evidence: lineText(n.info.lines, n.line), match: redact(`router ${n.name}`) }));
+  }
+  return out;
+}
+
+/**
+ * @param {{ ws: object, st: object }} ctx
+ * @returns {{ handlers: object[], unverified: object[] }}
+ */
+export function handlersOf(ctx) {
+  const { handlers, unverified: u } = findHandlers(ctx, routesOf(ctx).basePath);
+  return { handlers, unverified: u };
+}
+
+const sameRoute = (route, handler) => route.path === handler.path && (handler.method === "ALL" || handler.method === route.method);
+
+/**
+ * S1.handlers results.
+ * @param {{ ws: object, st: object, paired: (repoId: string) => boolean }} ctx
+ */
+export function run(ctx) {
+  const st = ctx.st;
+  const paired = typeof ctx.paired === "function" ? ctx.paired : () => true;
+  const routes = routesOf(ctx);
+  const found = findHandlers(ctx, routes.basePath);
+  const results = [...routes.unverified, ...found.unverified];
+
+  const linesOf = new Map();
+  const evidence = (repoId, file, line) => {
+    const k = `${repoId}\u0000${file}`;
+    if (!linesOf.has(k)) {
+      const repo = st.repos.find((r) => r.id === repoId);
+      const text = repo ? st.readSource(repo, file) : null;
+      linesOf.set(k, text === null ? [] : text.split(/\r\n|\r|\n/));
+    }
+    return lineText(linesOf.get(k), line);
+  };
+  const at = (x) => ({ repo: x.repo, file: x.file, line: x.line, evidence: evidence(x.repo, x.file, x.line), match: redact(x.key) });
+  const fail = (reason, x) => ({ id: ID, status: "FAIL", reason: redact(reason), ...at(x) });
+
+  const apiRepos = st.repos.filter(holdsApi).map((r) => r.id);
+  const contractPath = ctx.ws.profile?.contract?.path;
+  const contractRepo = isStr(contractPath) ? st.refFiles(contractPath)?.repo?.id ?? null : null;
+
+  if (found.read) {
+    for (const route of routes.routes) {
+      if (found.handlers.some((h) => sameRoute(route, h))) continue;
+      const elsewhere = apiRepos.length > 0 && !apiRepos.includes(route.repo) && apiRepos.every((id) => !paired(id));
+      if (elsewhere) {
+        const many = apiRepos.length > 1;
+        results.push(unverified(redact(`UNVERIFIED (sibling not paired): route ${route.key} in the contract has no handler, and repo${many ? "s" : ""} ${apiRepos.join(", ")} ${many ? "are" : "is"} at ${many ? "their" : "its"} default branch tip; pass --ref ${many ? "<repo>" : apiRepos[0]}=<branch> with the branch that adds the handler.`), at(route)));
+      } else {
+        results.push(fail(`Route ${route.key} in the contract has no handler; add the handler or remove the route.`, route));
+      }
+    }
+  }
+  // With no contract route read at all, a handler cannot be judged to lack one.
+  const routesRead = routes.routes.length > 0 || routes.unverified.length === 0;
+  if (routesRead) {
+    for (const h of found.handlers) {
+      if (routes.routes.some((r) => sameRoute(r, h))) continue;
+      if (contractRepo !== null && contractRepo !== h.repo && !paired(contractRepo)) {
+        results.push(unverified(redact(`UNVERIFIED (sibling not paired): handler ${h.key} has no route in the contract, and the contract's repo ${contractRepo} is at its default branch tip; pass --ref ${contractRepo}=<branch> with the branch that adds the route.`), at(h)));
+      } else {
+        results.push(fail(`Handler ${h.key} has no route in the contract; add the route or remove the handler.`, h));
+      }
+    }
+  }
+  if (!results.length) {
+    results.push({ id: ID, status: "PASS", reason: "Every contract route has a handler and every handler has a route.",
+      repo: null, file: null, line: null, evidence: null, match: "routes and handlers match" });
+  }
+  return results;
+}

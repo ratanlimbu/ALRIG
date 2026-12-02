@@ -73,6 +73,15 @@ test("normalisePath: {name} and :name become :param, trailing / dropped, // coll
   assert.equal(normalisePath(""), "");
 });
 
+test("normalisePath: {name} and :name become :param only as whole segments; a query string is stripped", () => {
+  assert.equal(normalisePath("/v1/things:batchGet"), "/v1/things:batchGet");
+  assert.equal(normalisePath("/users/:id.json"), "/users/:id.json");
+  assert.equal(normalisePath("/files/{name}.txt"), "/files/{name}.txt");
+  assert.equal(normalisePath("/users/{id}/orders/:orderId"), "/users/:param/orders/:param");
+  assert.equal(normalisePath("/search?q=1&page=2"), "/search");
+  assert.equal(normalisePath("/users/{id}/?expand=true"), "/users/:param");
+});
+
 test("normaliseMethod upper-cases", () => {
   assert.equal(normaliseMethod("post"), "POST");
   assert.equal(normaliseMethod("Delete"), "DELETE");
