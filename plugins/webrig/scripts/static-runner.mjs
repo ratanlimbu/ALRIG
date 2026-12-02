@@ -75,10 +75,11 @@ export const checkContext = (ws, paired = () => true) => ({ ws, st: scanState(ws
  * applied over its profile. `opts.checks` narrows the run (section 17): invariants then run only
  * with `opts.invariants`, and parts of the named checks that are not built yet are listed in
  * `skipped`. Parts the shape excludes are listed in `skipped` too. `opts.ctx`, when given, is the
- * checkContext of `ws` with `rules` applied, so a caller can reuse its scan state.
+ * checkContext of `ws` with `rules` applied, so a caller can reuse its scan state; the invariants
+ * and the checks share that one scan state. `opts.modules` replaces the registered check modules (tests).
  * @param {Workspace} ws
  * @param {object} rules the RULE_KEYS values to apply
- * @param {{ invariants?: boolean, checks?: string[]|null, paired?: (repoId: string) => boolean, ctx?: object }} [opts]
+ * @param {{ invariants?: boolean, checks?: string[]|null, paired?: (repoId: string) => boolean, ctx?: object, modules?: object[] }} [opts]
  * @returns {{ results: Result[], skipped: { id: string, reason: string }[] }} results with fingerprints assigned
  */
 export function collect(ws, rules, opts = {}) {
@@ -87,10 +88,10 @@ export function collect(ws, rules, opts = {}) {
   const checks = opts.checks ?? null;
   const results = [...checkFreshness(eff).results];
   if (checks === null || opts.invariants === true) {
-    results.push(...runInvariants(eff, { invariants: eff.profile.invariants, forbidden: eff.profile.forbidden }));
+    results.push(...runInvariants(eff, { invariants: eff.profile.invariants, forbidden: eff.profile.forbidden }, ctx.st));
   }
   results.push(...runSecretScan(eff));
-  const checked = runChecks(ctx, { checks });
+  const checked = runChecks(ctx, { checks, ...(opts.modules ? { modules: opts.modules } : {}) });
   results.push(...checked.results);
   return { results: assignFingerprints(results), skipped: checked.skipped };
 }

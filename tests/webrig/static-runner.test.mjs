@@ -426,6 +426,24 @@ test("secrets.files applies to a sibling checked out with --ref", (t) => {
   assertNoLeak(p.profilePath, ["--ref", "web=paired"]);
 });
 
+test("collect gives the invariants and the checks one shared scan state", async (t) => {
+  const { collect, checkContext } = await import(pathToFileURL(RUNNER).href);
+  const { openWorkspace } = await import(pathToFileURL(join(PLUGIN, "scripts", "lib", "profile.mjs")).href);
+  const p = project(t);
+  const ws = openWorkspace(p.profilePath, p.profile);
+  const ctx = checkContext(ws);
+  // A spy over the scan state: the invariants read file lists through filesOf; the stub check captures ctx.st.
+  const read = [];
+  const shared = { ...ctx.st, filesOf: (repo) => { read.push(repo.id); return ctx.st.filesOf(repo); } };
+  let seen = null;
+  const stub = { CHECK: { id: "S1", parts: [{ id: "S1.handlers", tiers: [], diffOnly: false }] },
+    run: (c) => { seen = c.st; return []; } };
+  const out = collect(ws, p.profile, { ctx: { ...ctx, st: shared }, modules: [stub] });
+  assert.equal(seen, shared);
+  assert.ok(read.includes("api"));
+  assert.equal(out.results.filter((x) => x.id === "invariant.redis-iface" && x.status === "FAIL").length, 1);
+});
+
 test("secrets.files applies to a repo's base worktree in diff mode", async (t) => {
   const { collect } = await import(pathToFileURL(RUNNER).href);
   const { openWorkspace } = await import(pathToFileURL(join(PLUGIN, "scripts", "lib", "profile.mjs")).href);

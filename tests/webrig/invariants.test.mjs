@@ -9,6 +9,7 @@ import {
   createResolver, buildImportGraph, findChain, parseImports, loadTypeScript,
 } from "../../plugins/webrig/scripts/lib/imports.mjs";
 import { runInvariants, commandFailureReason } from "../../plugins/webrig/scripts/invariants.mjs";
+import { scanState } from "../../plugins/webrig/scripts/lib/scan-state.mjs";
 
 // Secret-shaped values are built by concatenation; no test file holds a literal secret.
 const CONN = "Account" + "Key=" + "abcdefgh12345678";
@@ -57,6 +58,16 @@ test("import-ban: no violation gives one location-less PASS", (t) => {
   const ws = workspace(t, { api: { "src/shared/redis-store.ts": "import \"redis\";\n", "src/a.ts": "export {};\n" } });
   const res = byId(run(ws, [REDIS_BAN]), "invariant.redis-iface");
   assert.deepEqual(res.map((r) => [r.status, r.file, r.line]), [["PASS", null, null]]);
+});
+
+test("a scan state passed in is the one the invariants read", (t) => {
+  const ws = workspace(t, { api: { "src/shared/redis-store.ts": "import \"redis\";\n", "src/a.ts": "import \"redis\";\n" } });
+  const st = scanState(ws);
+  const read = [];
+  const shared = { ...st, filesOf: (repo) => { read.push(repo.id); return st.filesOf(repo); } };
+  const res = byId(runInvariants(ws, { invariants: [REDIS_BAN], forbidden: [] }, shared), "invariant.redis-iface");
+  assert.deepEqual(res.map((r) => [r.status, r.file]), [["FAIL", "src/a.ts"]]);
+  assert.ok(read.includes("api"));
 });
 
 test("import-ban: an allowedIn matching no file is target missing, never PASS", (t) => {

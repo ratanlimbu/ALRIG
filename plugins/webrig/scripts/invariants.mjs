@@ -259,9 +259,10 @@ function problemsByRule(problems) {
  * profile.missing-key result and the other rules still run.
  * @param {Workspace} ws
  * @param {{ invariants: object[], forbidden: object[] }} rules
+ * @param {ReturnType<typeof scanState>|null} [st] the run's shared scan state; built here when absent
  * @returns {import("./lib/profile.mjs").Result[]}
  */
-export function runInvariants(ws, rules) {
+export function runInvariants(ws, rules, st = null) {
   const invariants = rules?.invariants ?? [];
   const forbidden = rules?.forbidden ?? [];
   const { blocking, advisory } = validateRules({ invariants, forbidden, repos: ws.profile?.repos });
@@ -277,7 +278,7 @@ export function runInvariants(ws, rules) {
     if (rule && problems.has(rule)) continue;
     results.push(result("profile.missing-key", "UNVERIFIED", `The rule is checked, but ${problem}; add it to the profile.`));
   }
-  const st = scanState(ws);
+  st ??= scanState(ws);
 
   // Only repos with a package.json or JavaScript/TypeScript source lose precision without TypeScript.
   const hasJs = (repo) => st.filesOf(repo).some((f) => f === "package.json" || f.endsWith("/package.json") || isSourceFile(f));
