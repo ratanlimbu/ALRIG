@@ -44,8 +44,10 @@ every report, so a clean result is not read as a full review.
      UNVERIFIED is never a pass.
    - **Existing findings**, as a count only. They are not new, and `audit` lists them.
    - **Skipped**, after the counts: the parts in the output's `skipped` list, each with its
-     reason (the shape excludes it, no repo profiles a tier it reads, or it arrives later). A
-     skipped part did not run, so it is neither a pass nor a failure.
+     reason (the shape excludes it, the shape does not list a tier it reads, or it arrives
+     later). A skipped part did not run, so it is neither a pass nor a failure. A part whose tier
+     the shape lists but no repo holds is not skipped: it is an `UNVERIFIED (tier missing)` result,
+     reported with the other UNVERIFIED results.
 3. With `--ci`: run the same command with the format the profile's `ci.format` names (default
    `sarif`) and without `--out`, so the output goes to stdout. Print that output and the exit
    code unchanged, and add nothing. No summary, no reordering.

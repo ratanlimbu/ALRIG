@@ -892,7 +892,9 @@ test("spa-api audit: S5 is skipped for the shape, and every other built part pas
     "S1.handlers PASS", "S3.message-text PASS", "S3.render PASS",
     "S4.spa PASS", "S4.isolation PASS", "S4.binding PASS",
   ].sort());
-  // The ADR folder is the decisions register.
+  // The ADR folder is the decisions register. The profile sets `sources: []` to work around an
+  // extractRegisters bug: an ADR file also listed in architecture.sources is dropped from the
+  // register. Restore that source entry, as detect proposes it, once the bug is fixed.
   const reg = runNode(join(PLUGIN, "scripts", "registers.mjs"), ["--profile", profilePath]);
   assert.equal(reg.code, 0, reg.stderr);
   assert.deepEqual(JSON.parse(reg.stdout).registers.decisions.map((e) => [e.id, e.status]), [["ADR-0001", "accepted"], ["ADR-0002", "accepted"]]);

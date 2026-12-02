@@ -235,8 +235,10 @@ clean static result, not a full review.
 ### Static check parts (unreleased, v0.2a)
 
 The static runner also runs the static parts of S1, S3, S4 and S5. Diff-only parts report nothing
-in `audit`. A part the shape excludes, or one that reads a tier no repo profiles, is listed in the
-output's `skipped` field with its reason; it is not a result.
+in `audit`. A part the shape excludes, or a part whose tier the shape does not list (for a custom shape, a
+tier no repo profiles), is listed in the output's `skipped` field with its reason; it is not a
+result. A part whose tier the shape lists but no repo holds gives an `UNVERIFIED (tier missing)`
+result instead.
 
 | Part | What it checks |
 |---|---|
@@ -262,7 +264,8 @@ Two profile keys are new (see [`docs/webrig/PROFILE.md`](docs/webrig/PROFILE.md)
 Known limits (v0.2a static parts):
 
 - S1: `route()` chains, path-prefix arrays, re-exported routers and Koa routers are not recognised.
-- S1: `app.use(PREFIX, router)` with an imported or computed `PREFIX` is read as a mount with no prefix.
+- S1: `app.use(PREFIX, router)` with an imported `PREFIX`, or any other identifier the file does not declare with a string or template value, is read as a mount with no prefix.
+- S1: a prefix that is a template with substitutions, an array, a regular expression, a concatenation that starts with a string, or a `PREFIX` the file declares with a string or template value gives `UNVERIFIED (candidate)`.
 - S3: codes rendered only as JSX text or JSX attribute strings are not seen.
 - S4: a token stored under a plain string key is caught only when the stored value's identifier looks like a token.
 - S4: a re-exported store module is not followed.
