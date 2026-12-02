@@ -9,7 +9,9 @@
 //     `.message` (a bare `message` variable does not count).
 //   Where errors.alCodeSource is "message-prefix", a match/test whose regex is a regex literal with
 //   source equal to errors.alCodePattern (flags ignored), `new RegExp("<alCodePattern>")`, or a
-//   one-name identifier the same file binds only to either, is allowed.
+//   one-name identifier the same file binds only to either, is allowed. With "message-prefix" and
+//   errors.alCodePattern not set, one location-less UNVERIFIED (needs spec) names the key and each
+//   match/test on `.message` is UNVERIFIED (candidate) instead of FAIL (it may be the prefix parse).
 // - S3.render:
 //   - codes from the export errors.codesExport of the files under errors.codesPath: an object
 //     literal's keys; an enum's member values when string literals, else member names; an array's
@@ -20,7 +22,9 @@
 //   - a FAIL at each code's definition when no string literal under errors.renderPath equals it.
 //     Literals are read from the Shapes: strings and substitution-free templates anywhere in call
 //     arguments and receivers, assigned and exported values, comparisons (switch case labels
-//     included), object values and keys, and array items. A code missing while a render file is partial or unreadable is UNVERIFIED.
+//     included), object values and keys, and array items. A code missing while a render file is
+//     partial or unreadable is UNVERIFIED. Known limits: JSX text and JSX attribute strings are not
+//     seen (Shapes keep a JSX element as one `other`), so a code rendered only there gives a FAIL.
 //   - correlation candidate: in errors.mapPath, an object-literal argument of a call ending in
 //     json or send with a `code` property and no correlation property is UNVERIFIED (candidate).
 //   - errors.codesPath, codesExport, renderPath or mapPath not set: one location-less
@@ -149,14 +153,19 @@ function allowedRegex(call, shapes, pattern) {
 function messageText(ctx, read) {
   const st = ctx.st;
   const errors = isObj(ctx.ws.profile?.errors) ? ctx.ws.profile.errors : {};
-  const pattern = errors.alCodeSource === "message-prefix" && isStr(errors.alCodePattern) ? errors.alCodePattern : null;
+  const prefix = errors.alCodeSource === "message-prefix";
+  const pattern = prefix && isStr(errors.alCodePattern) ? errors.alCodePattern : null;
+  // message-prefix without its pattern: a match/test may be the prefix parse, which cannot be told apart.
+  const noPattern = prefix && pattern === null;
   // The api tier's files, then those of errors.mapPath, each once.
   const scope = new Map(st.repos.map((r) => [r.id, new Set()]));
   for (const [id, files] of st.tierFiles("api")) for (const f of files) scope.get(id).add(f);
   const map = isStr(errors.mapPath) ? st.refFiles(errors.mapPath) : null;
   if (map?.repo) for (const f of map.files) scope.get(map.repo.id).add(f);
 
-  const out = [];
+  const out = noPattern
+    ? [needsSpec(TEXT, "errors.alCodePattern", "errors.alCodePattern is not set while errors.alCodeSource is message-prefix, so a parse of the code prefix cannot be told from message-text matching; set it to the pattern that reads the code prefix.")]
+    : [];
   let examined = false;
   for (const repo of st.repos) {
     for (const rel of scope.get(repo.id)) {
@@ -165,7 +174,7 @@ function messageText(ctx, read) {
       const info = read(repo, rel);
       if (!info) { out.push(fileDoubt(TEXT, repo, rel, false, "message-text matches")); continue; }
       const found = [];
-      const fail = (line, match) => found.push({ line, match });
+      const fail = (line, match, doubt = false) => found.push({ line, match, doubt });
       for (const c of info.shapes.compares) {
         if ((endsInMessage(c.left) && isText(c.right)) || (endsInMessage(c.right) && isText(c.left))) {
           fail(c.line, `${describe(c.left)} ${c.op} ${describe(c.right)}`);
@@ -179,12 +188,14 @@ function messageText(ctx, read) {
         const onMessage = before[before.length - 1] === "message" && (before.length >= 2 || call.receiver !== undefined);
         if (!onMessage && !call.args.some(endsInMessage)) continue;
         if (pattern !== null && allowedRegex(call, info.shapes, pattern)) continue;
-        fail(call.line, callText(call));
+        fail(call.line, callText(call), noPattern && (name === "match" || name === "test"));
       }
       found.sort((a, b) => a.line - b.line);
       for (const f of found) {
-        out.push(result(TEXT, "FAIL", "Error handling matches on translatable message text; match on the error code instead.",
-          { repo: repo.id, file: rel, line: f.line, evidence: lineText(info.lines, f.line), match: redact(f.match) }));
+        const at = { repo: repo.id, file: rel, line: f.line, evidence: lineText(info.lines, f.line), match: redact(f.match) };
+        out.push(f.doubt
+          ? result(TEXT, "UNVERIFIED", "UNVERIFIED (candidate): this match or test on the error message may parse the code prefix, but errors.alCodePattern is not set, so it is not checked; set errors.alCodePattern.", at)
+          : result(TEXT, "FAIL", "Error handling matches on translatable message text; match on the error code instead.", at));
       }
       if (info.shapes.partial) out.push(fileDoubt(TEXT, repo, rel, true, "message-text matches"));
     }

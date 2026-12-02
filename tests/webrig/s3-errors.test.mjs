@@ -143,6 +143,37 @@ test("message-prefix: a binding to the pattern literal or to new RegExp(pattern)
   assert.deepEqual(results.map((r) => [r.status, r.line]), [["FAIL", 7], ["FAIL", 8]]);
 });
 
+test("message-prefix with errors.alCodePattern unset names the key; match/test are UNVERIFIED (candidate), includes and compares stay FAIL", (t) => {
+  const src = [
+    "export function f(err) {",
+    "  /^([A-Z0-9_]+): /.test(err.message);",
+    "  err.message.match(/^X/);",
+    '  err.message.includes("BLOCKED: ");',
+    '  if (err.message === "Contoso") return 1;',
+    "}",
+    "",
+  ].join("\n");
+  for (const alCodePattern of [null, undefined]) {
+    const results = of(run(ctxOf(t, { api: { "src/routes/orders.ts": src }, errors: { alCodeSource: "message-prefix", alCodePattern } })), "S3.message-text");
+    assert.deepEqual(results.map((r) => [r.status, r.line, r.match]), [
+      ["UNVERIFIED", null, "errors.alCodePattern"],
+      ["UNVERIFIED", 2, "/^([A-Z0-9_]+): /.test(err.message)"],
+      ["UNVERIFIED", 3, "err.message.match(/^X/)"],
+      ["FAIL", 4, 'err.message.includes("BLOCKED: ")'],
+      ["FAIL", 5, 'err.message === "Contoso"'],
+    ], String(alCodePattern));
+    assert.equal(results[0].reason, "UNVERIFIED (needs spec): errors.alCodePattern is not set while errors.alCodeSource is message-prefix, "
+      + "so a parse of the code prefix cannot be told from message-text matching; set it to the pattern that reads the code prefix.");
+    assert.equal(results[1].reason, "UNVERIFIED (candidate): this match or test on the error message may parse the code prefix, "
+      + "but errors.alCodePattern is not set, so it is not checked; set errors.alCodePattern.");
+  }
+});
+
+test("message-prefix with errors.alCodePattern unset and no message use gives only the key UNVERIFIED, no PASS", (t) => {
+  const results = of(run(ctxOf(t, { errors: { alCodeSource: "message-prefix", alCodePattern: null } })), "S3.message-text");
+  assert.deepEqual(results.map((r) => [r.status, r.match]), [["UNVERIFIED", "errors.alCodePattern"]]);
+});
+
 test("message-prefix does not allow includes or a comparison", (t) => {
   const src = 'export function f(err) {\n  return err.message.includes("BLOCKED: ");\n}\n';
   const results = of(run(ctxOf(t, { api: { "src/routes/orders.ts": src }, errors: { alCodeSource: "message-prefix" } })), "S3.message-text");
