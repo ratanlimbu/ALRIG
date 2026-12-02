@@ -22,9 +22,10 @@ import { PART_IDS } from "../lib/part-ids.mjs";
 import * as s1 from "./s1-contract.mjs";
 import * as s3 from "./s3-errors.mjs";
 import * as s4 from "./s4-identity.mjs";
+import * as s5 from "./s5-shared.mjs";
 
 /** Registered check modules, in check order. */
-export const MODULES = [s1, s3, s4];
+export const MODULES = [s1, s3, s4, s5];
 
 const ALL = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"];
 

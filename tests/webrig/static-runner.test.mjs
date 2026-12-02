@@ -320,12 +320,14 @@ test("--checks S1 lists each unbuilt S1 part as skipped and skips invariants unl
   assert.equal(byId(both.out, "invariant.redis-iface").length, 1);
   const plain = run(p.profilePath);
   // The default run takes every registered part: S3.message-text reads only the api tier and passes;
-  // S4.isolation and S4.binding read the api tier and name their unset identity keys; the S1 parts
+  // S4.isolation and S4.binding read the api tier and name their unset identity keys, and S5.interface and S5.contract-tests name their unset sharedState keys; the S1 parts
   // read the contract tier and S3.render and S4.spa the spa tier, which no repo profiles.
   assert.deepEqual(plain.out.results.filter((x) => /^S\d\./.test(x.id)).map((x) => [x.id, x.status, x.reason.split(" is not set")[0]]), [
     ["S3.message-text", "PASS", "No error handling matches on message text."],
     ["S4.isolation", "UNVERIFIED", "UNVERIFIED (needs spec): identity.keyedCalls"],
     ["S4.binding", "UNVERIFIED", "UNVERIFIED (needs spec): identity.bindingPath"],
+    ["S5.interface", "UNVERIFIED", "UNVERIFIED (needs spec): sharedState.interface"],
+    ["S5.contract-tests", "UNVERIFIED", "UNVERIFIED (needs spec): sharedState.contractTests"],
   ]);
   assert.deepEqual(plain.out.skipped, [
     ...["S1.handlers", "S1.legacy", "S1.breaking", "S1.expand-contract"]
