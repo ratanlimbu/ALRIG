@@ -33,7 +33,8 @@
 import { shapesOf } from "../lib/js-shapes.mjs";
 import { isSourceFile } from "../lib/files.mjs";
 import { redact } from "../lib/secrets.mjs";
-import { routesOf, normalisePath, normaliseMethod, unverified, lineText, literal } from "./s1-routes.mjs";
+import { routesOf, normalisePath, normaliseMethod, unverified, lineText } from "./s1-routes.mjs";
+import { literal } from "./common.mjs";
 
 const ID = "S1.handlers";
 const TIERS = ["contract", "api"];

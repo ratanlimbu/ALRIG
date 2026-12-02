@@ -31,10 +31,10 @@
 //     UNVERIFIED (needs spec) naming the key (mapPath for the correlation candidate only).
 // Each part gives one location-less PASS when it examined something and found nothing else.
 // Files are read only through the scan state's secret-gated lists (ctx.st).
-import { shapesOf } from "../lib/js-shapes.mjs";
 import { isSourceFile } from "../lib/files.mjs";
 import { redact } from "../lib/secrets.mjs";
-import { unverified, lineText, describe, literal } from "./s1-routes.mjs";
+import { unverified, lineText, describe } from "./s1-routes.mjs";
+import { literal, reader, fileDoubt } from "./common.mjs";
 
 const TEXT = "S3.message-text";
 const RENDER = "S3.render";
@@ -66,30 +66,6 @@ const isText = (e) => e?.kind === "string" || e?.kind === "template";
 function callText(call) {
   const head = call.receiver ? `${describe(call.receiver)}.${call.callee.join(".")}` : call.callee.join(".");
   return `${head}(${call.args.map(describe).join(", ")})`;
-}
-
-/**
- * Reads files once per run: { repo, rel, shapes, lines } or null when unreadable.
- * @param {object} st scan state
- */
-function reader(st) {
-  const cache = new Map();
-  return (repo, rel) => {
-    const k = `${repo.id}\u0000${rel}`;
-    if (!cache.has(k)) {
-      const text = st.readSource(repo, rel);
-      cache.set(k, text === null ? null : { repo, rel, shapes: shapesOf(text, st.tsFor(repo)), lines: text.split(/\r\n|\r|\n/) });
-    }
-    return cache.get(k);
-  };
-}
-
-/** The UNVERIFIED (candidate) for a file that cannot be read, or whose reading stopped early. */
-function fileDoubt(id, repo, rel, partial, what) {
-  const reason = partial
-    ? `UNVERIFIED (candidate): reading this file stopped early, so ${what} after that point may be missed; reduce the nesting depth of the file.`
-    : `UNVERIFIED (candidate): this file cannot be read, so ${what} in it are not checked; check that it is smaller than 2 MB.`;
-  return result(id, "UNVERIFIED", reason, { repo: repo.id, file: rel, match: `${repo.id}:${rel}` });
 }
 
 /**

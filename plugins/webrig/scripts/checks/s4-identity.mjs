@@ -31,10 +31,10 @@
 //   destructuring. identity.bindingPath null: one location-less UNVERIFIED (needs spec).
 // Each part gives one location-less PASS when it examined something and found nothing else.
 // Files are read only through the scan state's secret-gated lists (ctx.st).
-import { shapesOf } from "../lib/js-shapes.mjs";
 import { isSourceFile } from "../lib/files.mjs";
 import { redact } from "../lib/secrets.mjs";
-import { unverified, lineText, describe, literal } from "./s1-routes.mjs";
+import { unverified, lineText, describe } from "./s1-routes.mjs";
+import { literal, reader, fileDoubt } from "./common.mjs";
 
 const SPA = "S4.spa";
 const ISOLATION = "S4.isolation";
@@ -62,31 +62,6 @@ const needsSpec = (id, key, what) => result(id, "UNVERIFIED", `UNVERIFIED (needs
 
 /** A location for a finding in a file read by `read`. */
 const at = (info, line, match) => ({ repo: info.repo.id, file: info.rel, line, evidence: lineText(info.lines, line), match: redact(match) });
-
-/**
- * Reads files once per run: { repo, rel, abs, shapes, lines } or null when unreadable.
- * @param {object} st scan state
- */
-function reader(st) {
-  const cache = new Map();
-  return (repo, rel) => {
-    const k = `${repo.id}\u0000${rel}`;
-    if (!cache.has(k)) {
-      const text = st.readSource(repo, rel);
-      cache.set(k, text === null ? null
-        : { repo, rel, abs: st.absOf(repo, rel), shapes: shapesOf(text, st.tsFor(repo)), lines: text.split(/\r\n|\r|\n/) });
-    }
-    return cache.get(k);
-  };
-}
-
-/** The UNVERIFIED (candidate) for a file that cannot be read, or whose reading stopped early. */
-function fileDoubt(id, repo, rel, partial, what) {
-  const reason = partial
-    ? `UNVERIFIED (candidate): reading this file stopped early, so ${what} after that point may be missed; reduce the nesting depth of the file.`
-    : `UNVERIFIED (candidate): this file cannot be read, so ${what} in it are not checked; check that it is smaller than 2 MB.`;
-  return result(id, "UNVERIFIED", reason, { repo: repo.id, file: rel, match: `${repo.id}:${rel}` });
-}
 
 /**
  * Runs `each(info)` over the source files of `scope` (Map repoId -> Set rel), pushing a file
