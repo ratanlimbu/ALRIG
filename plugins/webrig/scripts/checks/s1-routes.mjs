@@ -261,7 +261,7 @@ function keyLine(lines, key, from) {
 // ---------------------------------------------------------------- route-calls and route-table
 
 /** The literal string of an Expr: a string, or a template with no substitution; else null. */
-function literal(e) {
+export function literal(e) {
   if (e?.kind === "string") return e.value;
   if (e?.kind === "template" && e.quasis.length === 1) return e.quasis[0];
   return null;

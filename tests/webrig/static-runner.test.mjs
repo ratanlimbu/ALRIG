@@ -320,12 +320,18 @@ test("--checks S1 lists each unbuilt S1 part as skipped and skips invariants unl
   assert.equal(byId(both.out, "invariant.redis-iface").length, 1);
   const plain = run(p.profilePath);
   // The default run takes every registered part: S3.message-text reads only the api tier and passes;
-  // the S1 parts read the contract tier and S3.render the spa tier, which no repo profiles.
-  assert.deepEqual(plain.out.results.filter((x) => /^S\d\./.test(x.id)).map((x) => [x.id, x.status]), [["S3.message-text", "PASS"]]);
+  // S4.isolation and S4.binding read the api tier and name their unset identity keys; the S1 parts
+  // read the contract tier and S3.render and S4.spa the spa tier, which no repo profiles.
+  assert.deepEqual(plain.out.results.filter((x) => /^S\d\./.test(x.id)).map((x) => [x.id, x.status, x.reason.split(" is not set")[0]]), [
+    ["S3.message-text", "PASS", "No error handling matches on message text."],
+    ["S4.isolation", "UNVERIFIED", "UNVERIFIED (needs spec): identity.keyedCalls"],
+    ["S4.binding", "UNVERIFIED", "UNVERIFIED (needs spec): identity.bindingPath"],
+  ]);
   assert.deepEqual(plain.out.skipped, [
     ...["S1.handlers", "S1.legacy", "S1.breaking", "S1.expand-contract"]
       .map((id) => ({ id, reason: `${id} does not apply because no repo profiles the contract tier.` })),
     { id: "S3.render", reason: "S3.render does not apply because no repo profiles the spa tier." },
+    { id: "S4.spa", reason: "S4.spa does not apply because no repo profiles the spa tier." },
   ]);
 });
 

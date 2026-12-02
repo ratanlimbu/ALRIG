@@ -33,7 +33,7 @@
 import { shapesOf } from "../lib/js-shapes.mjs";
 import { isSourceFile } from "../lib/files.mjs";
 import { redact } from "../lib/secrets.mjs";
-import { routesOf, normalisePath, normaliseMethod, unverified, lineText } from "./s1-routes.mjs";
+import { routesOf, normalisePath, normaliseMethod, unverified, lineText, literal } from "./s1-routes.mjs";
 
 const ID = "S1.handlers";
 const TIERS = ["contract", "api"];
@@ -56,13 +56,6 @@ const isStr = (v) => typeof v === "string" && v !== "";
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const holdsApi = (repo) => repo.tiers.includes("api") || Object.hasOwn(repo.tierPaths, "api");
 const isRequire = (e) => e?.kind === "call" && e.callee.length === 1 && e.callee[0] === "require" && e.args[0]?.kind === "string";
-
-/** The literal string of an Expr: a string, or a template with no substitution; else null. */
-function literal(e) {
-  if (e?.kind === "string") return e.value;
-  if (e?.kind === "template" && e.quasis.length === 1) return e.quasis[0];
-  return null;
-}
 
 /** A short, stable text for a path argument built at runtime. */
 function describe(e) {

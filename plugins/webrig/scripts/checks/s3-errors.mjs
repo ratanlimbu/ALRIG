@@ -34,7 +34,7 @@
 import { shapesOf } from "../lib/js-shapes.mjs";
 import { isSourceFile } from "../lib/files.mjs";
 import { redact } from "../lib/secrets.mjs";
-import { unverified, lineText, describe } from "./s1-routes.mjs";
+import { unverified, lineText, describe, literal } from "./s1-routes.mjs";
 
 const TEXT = "S3.message-text";
 const RENDER = "S3.render";
@@ -55,13 +55,6 @@ const result = (id, status, reason, at = {}) => ({ ...unverified(redact(reason),
 
 /** One location-less UNVERIFIED (needs spec) about an errors.* profile key. */
 const needsSpec = (id, key, what) => result(id, "UNVERIFIED", `UNVERIFIED (needs spec): ${what}`, { match: key });
-
-/** The literal string of an Expr: a string, or a template with no substitution; else null. */
-function literal(e) {
-  if (e?.kind === "string") return e.value;
-  if (e?.kind === "template" && e.quasis.length === 1) return e.quasis[0];
-  return null;
-}
 
 /** True for `x.message` / `x["message"]` (a path of two names or more ending in message). */
 const endsInMessage = (e) => e?.kind === "ident" && e.path.length >= 2 && e.path[e.path.length - 1] === "message";
