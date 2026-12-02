@@ -8,6 +8,7 @@ import { openWorkspace } from "../../plugins/webrig/scripts/lib/profile.mjs";
 import { scanState } from "../../plugins/webrig/scripts/lib/scan-state.mjs";
 import { MODULES } from "../../plugins/webrig/scripts/checks/index.mjs";
 import * as S1 from "../../plugins/webrig/scripts/checks/s1-contract.mjs";
+import { pairedRepos } from "../../plugins/webrig/scripts/static-runner.mjs";
 
 const { handlersOf, run } = S1;
 
@@ -42,7 +43,7 @@ function siblingCtx(t, webFiles, apiFiles, paired) {
   const ws = tempDir("wr-s1c-", t);
   const web = join(ws, "web");
   initRepo(web, webFiles);
-  initRepo(join(ws, "api"), apiFiles);
+  if (apiFiles !== null) initRepo(join(ws, "api"), apiFiles);
   const profile = { schemaVersion: 1, shape: "spa-api",
     repos: [{ id: "web", path: ".", tiers: ["spa", "contract"] }, { id: "api", path: "../api", tiers: ["api"] }],
     contract: { ...CONTRACT, path: "web:src/contract.ts", basePath: "/api" } };
@@ -287,4 +288,17 @@ test("with TypeScript the handlers and results are the same", { skip: typescript
   ]);
   assert.deepEqual(a.slice(0, 3).map((r) => r.reason.split(":")[0]),
     ["UNVERIFIED (candidate)", "UNVERIFIED (candidate)", "UNVERIFIED (router not mounted)"]);
+});
+
+test("a sibling api repo that is not checked out is unpaired: a route with no handler is UNVERIFIED (sibling not paired)", (t) => {
+  const ctx = siblingCtx(t, { "src/contract.ts": table(["GET", "/orders/{id}"]) }, null, null);
+  assert.equal(ctx.ws.repos.find((r) => r.id === "api").exists, false);
+  ctx.paired = pairedRepos(ctx.ws, "web", {});
+  assert.equal(ctx.paired("api"), false);
+  assert.equal(pairedRepos(ctx.ws, "web", { api: "paired" })("api"), false, "--ref does not pair a repo that is not checked out");
+  assert.equal(ctx.paired("web"), true);
+  const results = run(ctx);
+  assert.deepEqual(results.map((r) => [r.status, r.repo, r.file, r.line, r.match]), [["UNVERIFIED", "web", "src/contract.ts", 2, "GET /orders/:param"]]);
+  assert.equal(results[0].reason, "UNVERIFIED (sibling not paired): route GET /orders/:param in the contract has no handler, and repo api is not checked out; "
+    + "check it out or pass --ref api=<branch> with the branch that adds the handler.");
 });

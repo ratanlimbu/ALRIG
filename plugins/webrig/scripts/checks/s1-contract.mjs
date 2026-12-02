@@ -87,8 +87,14 @@ function findHandlers(ctx, basePath) {
 
   // Handler files, by repo id then rel.
   const handlerFiles = new Map();
+  // A profiled repo that is not checked out: its handlers are unknown, and its routes are judged by pairing.
+  let missingRepo = false;
   for (const entry of hp.filter(isStr)) {
     const ref = st.refFiles(entry);
+    if (ref && !ref.repo && ctx.ws.repos.some((r) => r.id === ref.repoId)) {
+      missingRepo = true;
+      continue;
+    }
     if (!ref?.repo) {
       out.unverified.push(needsSpec(`contract.handlersPath entry ${entry} does not name a profiled repo that exists, so its handlers are not read; write it as repoId:glob with a repo id from the profile.`));
       continue;
@@ -97,6 +103,8 @@ function findHandlers(ctx, basePath) {
     for (const rel of ref.files) if (isSourceFile(rel)) handlerFiles.get(ref.repo.id).rels.add(rel);
   }
   if (![...handlerFiles.values()].some((h) => h.rels.size)) {
+    out.read = missingRepo;
+    if (missingRepo) return out;
     out.unverified.push(needsSpec("contract.handlersPath names no JS or TS file, so no handler is read; correct contract.handlersPath."));
     return out;
   }
@@ -318,17 +326,25 @@ export function run(ctx) {
   const at = (x) => ({ repo: x.repo, file: x.file, line: x.line, evidence: evidence(x.repo, x.file, x.line), match: redact(x.key) });
   const fail = (reason, x) => ({ id: ID, status: "FAIL", reason: redact(reason), ...at(x) });
 
-  const apiRepos = st.repos.filter(holdsApi).map((r) => r.id);
+  // Every profiled repo holding `api`, checked out or not: one that is not is unpaired (ctx.paired).
+  const apiRepos = ctx.ws.repos.filter(holdsApi).map((r) => r.id);
   const contractPath = ctx.ws.profile?.contract?.path;
-  const contractRepo = isStr(contractPath) ? st.refFiles(contractPath)?.repo?.id ?? null : null;
+  const contractRepo = isStr(contractPath) ? st.refFiles(contractPath)?.repoId ?? null : null;
+  const exists = (id) => ctx.ws.repos.some((r) => r.id === id && r.exists);
+  /** "repo api is not checked out", "repo api is at its default branch tip". */
+  const state = (id) => `repo ${id} ${exists(id) ? "is at its default branch tip" : "is not checked out"}`;
+  /** What to do for unpaired repos: check out those missing, and pass --ref. */
+  const todo = (ids, adds) => {
+    const ref = `pass --ref ${ids.length > 1 ? "<repo>" : ids[0]}=<branch> with the branch that adds the ${adds}`;
+    return ids.some((id) => !exists(id)) ? `check ${ids.length > 1 ? "the missing repos" : "it"} out or ${ref}` : ref;
+  };
 
   if (found.read) {
     for (const route of routes.routes) {
       if (found.handlers.some((h) => sameRoute(route, h))) continue;
       const elsewhere = apiRepos.length > 0 && !apiRepos.includes(route.repo) && apiRepos.every((id) => !paired(id));
       if (elsewhere) {
-        const many = apiRepos.length > 1;
-        results.push(unverified(redact(`UNVERIFIED (sibling not paired): route ${route.key} in the contract has no handler, and repo${many ? "s" : ""} ${apiRepos.join(", ")} ${many ? "are" : "is"} at ${many ? "their" : "its"} default branch tip; pass --ref ${many ? "<repo>" : apiRepos[0]}=<branch> with the branch that adds the handler.`), at(route)));
+        results.push(unverified(redact(`UNVERIFIED (sibling not paired): route ${route.key} in the contract has no handler, and ${apiRepos.map(state).join(" and ")}; ${todo(apiRepos, "handler")}.`), at(route)));
       } else {
         results.push(fail(`Route ${route.key} in the contract has no handler; add the handler or remove the route.`, route));
       }
@@ -340,7 +356,7 @@ export function run(ctx) {
     for (const h of found.handlers) {
       if (routes.routes.some((r) => sameRoute(r, h))) continue;
       if (contractRepo !== null && contractRepo !== h.repo && !paired(contractRepo)) {
-        results.push(unverified(redact(`UNVERIFIED (sibling not paired): handler ${h.key} has no route in the contract, and the contract's repo ${contractRepo} is at its default branch tip; pass --ref ${contractRepo}=<branch> with the branch that adds the route.`), at(h)));
+        results.push(unverified(redact(`UNVERIFIED (sibling not paired): handler ${h.key} has no route in the contract, and the contract's ${state(contractRepo)}; ${todo([contractRepo], "route")}.`), at(h)));
       } else {
         results.push(fail(`Handler ${h.key} has no route in the contract; add the route or remove the handler.`, h));
       }

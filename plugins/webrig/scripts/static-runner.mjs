@@ -97,19 +97,20 @@ export function collect(ws, rules, opts = {}) {
 }
 
 /**
- * Section 17 pairing: the profile's own repo and a repo named by --ref are paired; any other repo
- * is paired unless its checkout's HEAD is at its default branch tip. Memoised per repo id.
+ * Section 17 pairing, in this order: the profile's own repo is paired; a repo that is not checked
+ * out is unpaired (nothing of it was checked); a repo named by --ref is paired; any other repo is
+ * paired unless its checkout's HEAD is at its default branch tip. Memoised per repo id.
  * @param {Workspace} ws the head workspace
  * @param {string|null} ownId the profile's own repo id
  * @param {Record<string, string>} refs the --ref pairs
  * @returns {(repoId: string) => boolean}
  */
-function pairedRepos(ws, ownId, refs) {
+export function pairedRepos(ws, ownId, refs) {
   const memo = new Map();
   return (id) => {
     if (!memo.has(id)) {
       const repo = ws.repos.find((r) => r.id === id);
-      memo.set(id, id === ownId || Object.hasOwn(refs, id) || !repo?.exists || !atDefaultTip(repo.root));
+      memo.set(id, id === ownId || (repo?.exists === true && (Object.hasOwn(refs, id) || !atDefaultTip(repo.root))));
     }
     return memo.get(id);
   };

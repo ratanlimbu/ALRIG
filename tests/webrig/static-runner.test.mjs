@@ -636,3 +636,19 @@ test("S1: a sibling at its default tip with no --ref makes a route with no handl
   const audit = run(profilePath, ["--mode", "audit"]);
   assert.deepEqual(byId(audit.out, "S1.handlers").map((x) => x.status), ["UNVERIFIED"]);
 });
+
+test("S1: a sibling api repo that is not checked out makes a route with no handler UNVERIFIED (sibling not paired)", (t) => {
+  const web = join(tempDir("wr-run-", t), "web");
+  const profile = { schemaVersion: 1, shape: "spa-api",
+    repos: [{ id: "web", path: ".", tiers: ["spa", "contract"] }, { id: "api", path: "../api", tiers: ["api"] }],
+    contract: { path: "web:src/contract.ts", style: "route-table", routesExport: "routes", handlersPath: ["api:src/routes/**"], basePath: "/api" },
+    invariants: [], forbidden: [], ci: { format: "json" } };
+  initRepo(web, { ...IGNORE, ".claude/webrig.json": JSON.stringify(profile, null, 2),
+    "src/contract.ts": 'export const routes = [\n  { method: "GET", path: "/orders/{id}" },\n];\n' });
+  git(web, "checkout", "-q", "-b", "feature");
+  const r = run(join(web, ".claude", "webrig.json"), ["--mode", "audit"]);
+  assert.equal(r.code, 0, r.stderr);
+  const s1 = byId(r.out, "S1.handlers");
+  assert.deepEqual(s1.map((x) => [x.status, x.repo, x.file, x.line]), [["UNVERIFIED", "web", "src/contract.ts", 2]]);
+  assert.match(s1[0].reason, /^UNVERIFIED \(sibling not paired\): .*repo api is not checked out; check it out or pass --ref api=<branch>/);
+});
