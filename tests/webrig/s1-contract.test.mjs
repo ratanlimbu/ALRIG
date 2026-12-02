@@ -288,9 +288,11 @@ test("with TypeScript the handlers and results are the same", { skip: typescript
     ["UNVERIFIED", "src/routes/orders.ts", 4, a[0].reason],
     ["UNVERIFIED", "src/server.ts", 5, a[1].reason],
     ["UNVERIFIED", "src/routes/lost.ts", 2, a[2].reason],
-    // The runtime prefix at src/server.ts:5 could hide its handler, so the route is not FAILed.
-    ["UNVERIFIED", "src/contract.ts", 3, "UNVERIFIED (candidate): no handler was found for route DELETE /api/none in the contract, but the use() prefix "
-      + "at src/server.ts:5 is built at runtime, so its handler may be missed; write that prefix as a string literal, or add the handler."],
+    // The runtime handler path at src/routes/orders.ts:4 and the runtime prefix at src/server.ts:5
+    // could hide its handler, so the route is not FAILed; the first in file order is named.
+    ["UNVERIFIED", "src/contract.ts", 3, "UNVERIFIED (candidate): no handler was found for route DELETE /api/none in the contract, but the path of "
+      + "the get handler at src/routes/orders.ts:4 is built at runtime (and 1 more such place), so its handler may be missed; "
+      + "write that path as a string literal, or add the handler."],
     ["FAIL", "src/routes/legacy.js", 3, "Handler PUT /old/z has no route in the contract; add the route or remove the handler."],
     ["FAIL", "src/routes/v1.ts", 5, "Handler ALL /api/h has no route in the contract; add the route or remove the handler."],
   ]);
