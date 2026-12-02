@@ -12,7 +12,7 @@
     }
   ],
   "architecture": {
-    "sources": [],
+    "sources": [ { "path": "app:docs/adr/0001-record-architecture.md", "describes": null } ],
     "adrDir": "app:docs/adr",
     "registers": {}
   },

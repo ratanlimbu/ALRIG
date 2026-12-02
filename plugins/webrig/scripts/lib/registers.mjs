@@ -153,7 +153,8 @@ const toRegExp = (src) => {
 };
 
 /**
- * Registers of a workspace, read through the scan state's secret-gated files.
+ * Registers of a workspace, read through the scan state's secret-gated files. Each entry is
+ * { register, id, title, status, statusText, source, line }, `source` being `repoId:path`.
  * `skipped` counts what could not be read per source file (`repoId:path`); files with none are left out.
  * @returns {{ registers: Record<string, object[]>, skipped: Record<string, number> }}
  */
@@ -167,16 +168,33 @@ export function extractRegisters(ws, st) {
     if (re) patterns[k] = re;
   }
   const skip = (key, n) => { if (n) skipped[key] = (skipped[key] ?? 0) + n; };
-  const seen = new Set();
-  /** The text of a file once per run, through the secret gate. */
-  const read = (repo, rel) => {
-    const key = `${repo.id}:${rel}`;
-    if (seen.has(key)) return null;
-    seen.add(key);
-    const text = st.readSource(repo, rel);
-    return text === null ? null : { key, text };
+  const texts = new Map();
+  /** The text of a file once per run, through the secret gate; both passes share it. */
+  const textOf = (repo, rel, key) => {
+    if (!texts.has(key)) texts.set(key, st.readSource(repo, rel));
+    return texts.get(key);
+  };
+  /** A reader for one pass: each file once in that pass, as { key, text }; null when read already or unreadable. */
+  const passReader = () => {
+    const seen = new Set();
+    return (repo, rel) => {
+      const key = `${repo.id}:${rel}`;
+      if (seen.has(key)) return null;
+      seen.add(key);
+      const text = textOf(repo, rel, key);
+      return text === null ? null : { key, text };
+    };
+  };
+  const listed = new Set();
+  /** Adds an entry with its source (repoId:path), once per register, id and source. */
+  const add = ({ line, ...entry }, source) => {
+    const k = `${entry.register}\u0000${entry.id}\u0000${source}`;
+    if (listed.has(k)) return;
+    listed.add(k);
+    registers[entry.register].push({ ...entry, source, line });
   };
 
+  let read = passReader();
   for (const src of Array.isArray(arch.sources) ? arch.sources : []) {
     const ref = st.refFiles(typeof src?.path === "string" ? src.path : "");
     if (!ref?.repo) continue;
@@ -185,11 +203,14 @@ export function extractRegisters(ws, st) {
       const doc = read(ref.repo, rel);
       if (!doc) continue;
       const { entries, skipped: n } = entriesFromText(doc.text, { html: /\.html?$/i.test(rel), patterns });
-      for (const e of entries) registers[e.register].push(e);
+      for (const e of entries) add(e, doc.key);
       skip(doc.key, n);
     }
   }
 
+  // An ADR file that is also a source is read again here: a source pass that found no entry in it
+  // must not hide its decision.
+  read = passReader();
   if (typeof arch.adrDir === "string" && arch.adrDir !== "") {
     const ref = st.refFiles(arch.adrDir);
     for (const rel of ref?.repo ? ref.files : []) {
@@ -197,7 +218,7 @@ export function extractRegisters(ws, st) {
       const doc = read(ref.repo, rel);
       if (!doc) continue;
       const entry = adrEntry(rel.slice(rel.lastIndexOf("/") + 1), doc.text, patterns.decisions ?? null);
-      if (entry) registers.decisions.push(entry);
+      if (entry) add(entry, doc.key);
       else skip(doc.key, 1);
     }
   }

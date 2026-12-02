@@ -892,10 +892,11 @@ test("spa-api audit: S5 is skipped for the shape, and every other built part pas
     "S1.handlers PASS", "S3.message-text PASS", "S3.render PASS",
     "S4.spa PASS", "S4.isolation PASS", "S4.binding PASS",
   ].sort());
-  // The ADR folder is the decisions register. The profile sets `sources: []` to work around an
-  // extractRegisters bug: an ADR file also listed in architecture.sources is dropped from the
-  // register. Restore that source entry, as detect proposes it, once the bug is fixed.
+  // The ADR folder is the decisions register; ADR-0001 is also an architecture source, as detect proposes.
   const reg = runNode(join(PLUGIN, "scripts", "registers.mjs"), ["--profile", profilePath]);
   assert.equal(reg.code, 0, reg.stderr);
-  assert.deepEqual(JSON.parse(reg.stdout).registers.decisions.map((e) => [e.id, e.status]), [["ADR-0001", "accepted"], ["ADR-0002", "accepted"]]);
+  assert.deepEqual(JSON.parse(reg.stdout).registers.decisions.map((e) => [e.id, e.status, e.source]), [
+    ["ADR-0001", "accepted", "app:docs/adr/0001-record-architecture.md"],
+    ["ADR-0002", "accepted", "app:docs/adr/0002-keep-tokens-in-the-msal-cache.md"],
+  ]);
 });

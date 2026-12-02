@@ -152,3 +152,26 @@ test("extractRegisters enters ADR files as ADR-NNNN when no decisions pattern is
   assert.deepEqual(registers.decisions.map((e) => [e.id, e.title, e.status]), [["ADR-0003", "Use a queue", "proposed"]]);
   assert.deepEqual(skipped, {});
 });
+
+test("an ADR file that is also an architecture source keeps its decision, once, with its source", (t) => {
+  const files = { "docs/adr/0001-first.md": "# First\n\nStatus: Accepted" };
+  const arch = { sources: [{ path: "api:docs/adr/0001-first.md", describes: null }], adrDir: "api:docs/adr", registers: {} };
+  const ws = workspace(t, files, arch);
+  const { registers, skipped } = extractRegisters(ws, scanState(ws));
+  assert.deepEqual(registers.decisions, [{ register: "decisions", id: "ADR-0001", title: "First", status: "accepted", statusText: "Accepted",
+    source: "api:docs/adr/0001-first.md", line: 1 }]);
+  assert.deepEqual(skipped, {});
+  // The same entry from both passes (a heading id that fits the pattern) is listed once.
+  const both = workspace(t, { "docs/adr/0001-first.md": "# ADR-0001 First\n\nStatus: Accepted" },
+    { ...arch, registers: { decisions: "^ADR-\\d+$" } });
+  assert.deepEqual(extractRegisters(both, scanState(both)).registers.decisions.map((e) => [e.id, e.source, e.line]),
+    [["ADR-0001", "api:docs/adr/0001-first.md", 1]]);
+});
+
+test("every register entry names its source as repoId:path", (t) => {
+  const ws = workspace(t, { "docs/arch.md": "## D1 Cache\n| R1 | Replay | open |\n", "docs/adr/0002-second.md": "# Second\n" },
+    { sources: [{ path: "api:docs/arch.md", describes: null }], adrDir: "api:docs/adr", registers: { decisions: "^(D|ADR-)\\d+$", risks: "^R\\d+$" } });
+  const { registers } = extractRegisters(ws, scanState(ws));
+  assert.deepEqual([...registers.decisions, ...registers.risks].map((e) => [e.id, e.source, e.line]),
+    [["D1", "api:docs/arch.md", 1], ["ADR-0002", "api:docs/adr/0002-second.md", 1], ["R1", "api:docs/arch.md", 2]]);
+});
