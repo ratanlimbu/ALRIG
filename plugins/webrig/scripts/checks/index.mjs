@@ -35,6 +35,20 @@ export const APPLIES = {
   custom: ALL,
 };
 
+const TIERS = ["spa", "contract", "domain", "api", "worker", "control-plane", "data-plane", "bc-standard", "partner-api", "identity", "infra"];
+
+/**
+ * Section 5.2, "Tiers expected", per shape; "X or Y" lists both and an optional tier counts as
+ * listed. For `custom`, `null` and any other shape, the listed tiers are the profiled ones.
+ */
+export const SHAPE_TIERS = {
+  "spa-direct": ["spa", "data-plane", "bc-standard", "identity"],
+  "spa-api": ["spa", "contract", "api", "data-plane", "bc-standard", "identity"],
+  integration: ["worker", "api", "partner-api", "data-plane", "bc-standard", "identity"],
+  "multi-tenant": ["spa", "contract", "api", "worker", "data-plane", "identity"],
+  platform: TIERS,
+};
+
 /** Judged parts of S1, S3, S4 and S5, which arrive with review. */
 const JUDGED = new Set([
   "S1.schemas", "S3.refusals", "S4.api-token", "S4.outbound",
@@ -74,6 +88,9 @@ const tierText = (entry) => entry.split("|").join(" or ");
  */
 function plan(ctx, checks, modules) {
   const profile = ctx.ws.profile ?? {};
+  const known = typeof profile.shape === "string" && Object.hasOwn(SHAPE_TIERS, profile.shape);
+  const shapeName = known ? profile.shape : "custom";
+  const listed = (tier) => (known ? SHAPE_TIERS[profile.shape].includes(tier) : ctx.st.holdsTier(tier));
   const registered = new Map();
   for (const mod of modules) for (const part of mod.CHECK.parts) registered.set(part.id, part);
   const inScope = checks === null
@@ -87,15 +104,16 @@ function plan(ctx, checks, modules) {
     if (excluded) { skipped.push({ id, reason: excluded }); continue; }
     const part = registered.get(id);
     if (!part) { skipped.push({ id, reason: PLACEHOLDER(id) }); continue; }
-    const missing = (part.tiers ?? []).filter((entry) => !entry.split("|").some((tier) => ctx.st.holdsTier(tier)));
+    const entries = part.tiers ?? [];
+    // Section 6.1: a part is excluded when a tier it reads is not listed for the shape.
+    if (!entries.every((entry) => entry.split("|").some((tier) => listed(tier)))) {
+      skipped.push({ id, reason: `${id} does not apply to the ${shapeName} shape.` });
+      continue;
+    }
+    const missing = entries.filter((entry) => !entry.split("|").some((tier) => ctx.st.holdsTier(tier)));
     if (!missing.length) { runnable.add(id); continue; }
     const named = missing.map(tierText).join(" and ");
     const many = missing.length > 1;
-    if (profile.shape === "custom") {
-      // Section 6.1: for custom, the listed tiers are the profiled ones, so the part is excluded.
-      skipped.push({ id, reason: `${id} needs the ${named} tier${many ? "s" : ""}, which the custom shape does not profile.` });
-      continue;
-    }
     results.push({ id, status: "UNVERIFIED", repo: null, file: null, line: null, evidence: null,
       reason: `UNVERIFIED (tier missing): ${id} needs the ${named} tier${many ? "s" : ""}, which no profiled repo holds; add ${many ? "them" : "it"} to a repo's tiers or tierPaths.` });
   }

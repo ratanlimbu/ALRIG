@@ -74,21 +74,23 @@ export const checkContext = (ws, paired = () => true) => ({ ws, st: scanState(ws
  * Freshness, invariants, the secret scan and the registered check parts over `ws`, with `rules`
  * applied over its profile. `opts.checks` narrows the run (section 17): invariants then run only
  * with `opts.invariants`, and parts of the named checks that are not built yet are listed in
- * `skipped`. Parts the shape excludes are listed in `skipped` too.
+ * `skipped`. Parts the shape excludes are listed in `skipped` too. `opts.ctx`, when given, is the
+ * checkContext of `ws` with `rules` applied, so a caller can reuse its scan state.
  * @param {Workspace} ws
  * @param {object} rules the RULE_KEYS values to apply
- * @param {{ invariants?: boolean, checks?: string[]|null, paired?: (repoId: string) => boolean }} [opts]
+ * @param {{ invariants?: boolean, checks?: string[]|null, paired?: (repoId: string) => boolean, ctx?: object }} [opts]
  * @returns {{ results: Result[], skipped: { id: string, reason: string }[] }} results with fingerprints assigned
  */
 export function collect(ws, rules, opts = {}) {
-  const eff = effective(ws, rules);
+  const ctx = opts.ctx ?? checkContext(effective(ws, rules), opts.paired);
+  const eff = ctx.ws;
   const checks = opts.checks ?? null;
   const results = [...checkFreshness(eff).results];
   if (checks === null || opts.invariants === true) {
     results.push(...runInvariants(eff, { invariants: eff.profile.invariants, forbidden: eff.profile.forbidden }));
   }
   results.push(...runSecretScan(eff));
-  const checked = runChecks(checkContext(eff, opts.paired), { checks });
+  const checked = runChecks(ctx, { checks });
   results.push(...checked.results);
   return { results: assignFingerprints(results), skipped: checked.skipped };
 }
@@ -428,7 +430,9 @@ function run(values, temp) {
   }
   const notTopResults = [...notTop].map(([id, reason]) => locationless("profile.stale", "UNVERIFIED", reason, id));
 
-  const collected = collect(headWs, rules, narrow);
+  // One scan state per tree, shared by the head (or base) run and the diff-only parts.
+  const headCtx = checkContext(effective(headWs, rules));
+  const collected = collect(headWs, rules, { ...narrow, ctx: headCtx });
   const headResults = [...noBaseResults, ...notTopResults, ...changedResults, ...collected.results];
   const compared = Object.keys(baseRoots).filter(inHead);
   const renames = new Map();
@@ -448,10 +452,10 @@ function run(values, temp) {
       // A repo without a base is not compared: its findings all count as new.
       repos: opened.repos.map((r) => (compared.includes(r.id) ? r : { ...r, exists: false })),
     };
-    baseResults = collect(baseWs, rules, narrow).results;
+    const baseCtx = checkContext(effective(baseWs, rules));
+    baseResults = collect(baseWs, rules, { ...narrow, ctx: baseCtx }).results;
     // Diff-only parts compare the head with the base; their findings join the head results only.
-    const diffOnly = runDiffChecks(checkContext(effective(headWs, rules)), checkContext(effective(baseWs, rules)),
-      { changed, renames }, { checks: narrow.checks });
+    const diffOnly = runDiffChecks(headCtx, baseCtx, { changed, renames }, { checks: narrow.checks });
     headResults.push(...assignFingerprints(diffOnly.results));
   }
 

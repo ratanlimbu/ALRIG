@@ -5,18 +5,19 @@ import { tempDir, initRepo } from "./helpers.mjs";
 import { openWorkspace } from "../../plugins/webrig/scripts/lib/profile.mjs";
 import { scanState } from "../../plugins/webrig/scripts/lib/scan-state.mjs";
 import { PART_IDS } from "../../plugins/webrig/scripts/lib/part-ids.mjs";
-import { APPLIES, PLACEHOLDER, runChecks, runDiffChecks } from "../../plugins/webrig/scripts/checks/index.mjs";
+import { APPLIES, SHAPE_TIERS, PLACEHOLDER, runChecks, runDiffChecks } from "../../plugins/webrig/scripts/checks/index.mjs";
 
 const finding = (id) => ({ id, status: "FAIL", reason: `${id} found.`, repo: "api", file: "src/a.ts", line: 1, evidence: "x", match: "x" });
 
-/** Stub check modules: each run returns one FAIL per declared part and records that it ran. */
-function stubs() {
+/** Stub check modules (default S1 and S5, or [[checkId, parts]]): each returns one FAIL per part it runs and records the call. */
+function stubs(spec = null) {
   const calls = [];
   const mod = (id, parts) => ({
     CHECK: { id, parts },
     run: () => { calls.push(`${id}.run`); return parts.filter((p) => !p.diffOnly).map((p) => finding(p.id)); },
     runDiff: () => { calls.push(`${id}.runDiff`); return parts.filter((p) => p.diffOnly).map((p) => finding(p.id)); },
   });
+  if (spec) return { calls, modules: spec.map(([id, parts]) => mod(id, parts.map((p) => ({ diffOnly: false, ...p })))) };
   return {
     calls,
     modules: [
@@ -41,7 +42,10 @@ function ctxOf(t, tiers, extra = {}) {
 
 const ids = (list) => list.map((x) => x.id);
 
-test("APPLIES holds the shape table of section 5.2", () => {
+test("APPLIES and SHAPE_TIERS hold the shape table of section 5.2", () => {
+  assert.deepEqual(SHAPE_TIERS.integration, ["worker", "api", "partner-api", "data-plane", "bc-standard", "identity"]);
+  assert.equal(SHAPE_TIERS.platform.length, 11);
+  assert.equal(Object.hasOwn(SHAPE_TIERS, "custom"), false);
   assert.deepEqual(APPLIES["spa-direct"], ["S1", "S2", "S3", "S4", "S9"]);
   assert.deepEqual(APPLIES["spa-api"], ["S1", "S2", "S3", "S4", "S7", "S8", "S9"]);
   assert.deepEqual(APPLIES.integration, ["S2", "S3", "S4", "S5", "S7", "S8", "S9"]);
@@ -57,7 +61,7 @@ test("spa-api skips S5 and says so, and runs S1", (t) => {
   assert.deepEqual(s.calls, ["S1.run"]);
 });
 
-test("spa-direct without contract.path skips S1; with it, S1 runs", (t) => {
+test("spa-direct without contract.path skips S1 as a whole check", (t) => {
   const s = stubs();
   const without = runChecks(ctxOf(t, ["spa", "contract", "api"], { shape: "spa-direct", contract: { path: null } }),
     { checks: null, modules: s.modules });
@@ -66,9 +70,29 @@ test("spa-direct without contract.path skips S1; with it, S1 runs", (t) => {
     { id: "S1.legacy", reason: "S1 does not apply to the spa-direct shape without contract.path; set contract.path to run it." },
   ]);
   assert.deepEqual(ids(without.results), []);
+  // With contract.path the check applies, and section 6.1 then excludes each part whose tiers spa-direct does not list.
   const withPath = runChecks(ctxOf(t, ["spa", "contract", "api"], { shape: "spa-direct", contract: { path: "api:src" } }),
     { checks: null, modules: s.modules });
-  assert.deepEqual(ids(withPath.results), ["S1.handlers"]);
+  assert.deepEqual(withPath.skipped.find((x) => x.id === "S1.handlers"),
+    { id: "S1.handlers", reason: "S1.handlers does not apply to the spa-direct shape." });
+});
+
+test("on integration a part reading spa is skipped, and one reading the optional api tier is not", (t) => {
+  const s = stubs([["S4", [{ id: "S4.spa", tiers: ["spa"] }, { id: "S4.isolation", tiers: ["api"] }]]]);
+  const held = runChecks(ctxOf(t, ["spa", "api", "worker"], { shape: "integration" }), { checks: null, modules: s.modules });
+  assert.deepEqual(held.skipped, [{ id: "S4.spa", reason: "S4.spa does not apply to the integration shape." }]);
+  assert.deepEqual(ids(held.results), ["S4.isolation"]);
+  const unheld = runChecks(ctxOf(t, ["worker"], { shape: "integration" }), { checks: null, modules: s.modules });
+  assert.deepEqual(unheld.skipped.map((x) => x.id), ["S4.spa"]);
+  assert.deepEqual(unheld.results.map((x) => [x.id, x.status, x.reason]), [["S4.isolation", "UNVERIFIED",
+    "UNVERIFIED (tier missing): S4.isolation needs the api tier, which no profiled repo holds; add it to a repo's tiers or tierPaths."]]);
+});
+
+test("an either-or entry is listed when one of its tiers is listed for the shape", (t) => {
+  const s = stubs([["S4", [{ id: "S4.spa", tiers: ["spa|api"] }, { id: "S4.isolation", tiers: ["api|worker"] }]]]);
+  const out = runChecks(ctxOf(t, ["spa", "api", "worker"], { shape: "spa-direct" }), { checks: null, modules: s.modules });
+  assert.deepEqual(ids(out.results), ["S4.spa"]);
+  assert.deepEqual(out.skipped, [{ id: "S4.isolation", reason: "S4.isolation does not apply to the spa-direct shape." }]);
 });
 
 test("a listed tier that no repo holds is UNVERIFIED (tier missing), not a skip, and the part does not run", (t) => {
@@ -91,12 +115,13 @@ test("an either-or tier is held when one of its tiers is held", (t) => {
   assert.deepEqual(out.results.map((x) => [x.id, x.status]), [["S5.interface", "FAIL"]]);
 });
 
-test("the custom shape skips a part whose tier is not profiled", (t) => {
-  const s = stubs();
-  const out = runChecks(ctxOf(t, ["spa"], { shape: "custom" }), { checks: null, modules: s.modules });
-  assert.deepEqual(out.results, []);
-  assert.deepEqual(out.skipped.find((x) => x.id === "S5.interface"),
-    { id: "S5.interface", reason: "S5.interface needs the api or worker tier, which the custom shape does not profile." });
+test("the custom shape lists the profiled tiers only, and a null shape behaves the same", (t) => {
+  for (const shape of ["custom", null]) {
+    const s = stubs([["S4", [{ id: "S4.spa", tiers: ["spa"] }, { id: "S4.isolation", tiers: ["api", "contract"] }]]]);
+    const out = runChecks(ctxOf(t, ["api", "contract"], { shape }), { checks: null, modules: s.modules });
+    assert.deepEqual(out.skipped, [{ id: "S4.spa", reason: "S4.spa does not apply to the custom shape." }], String(shape));
+    assert.deepEqual(ids(out.results), ["S4.isolation"], String(shape));
+  }
 });
 
 test("checks [S2] gives one v0.3 placeholder per S2 part and no S1 results", (t) => {
