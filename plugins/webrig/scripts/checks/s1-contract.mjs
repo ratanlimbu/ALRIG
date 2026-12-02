@@ -17,8 +17,11 @@
 //
 // run(ctx) gives the S1.handlers results: FAIL for a route with no handler (at the route) and for
 // a handler with no route (at the handler), UNVERIFIED (sibling not paired) instead when the side
-// that would hold the counterpart is an unpaired sibling (ctx.paired), and one location-less PASS
-// when everything matches and nothing is UNVERIFIED.
+// that would hold the counterpart is an unpaired sibling (ctx.paired), UNVERIFIED (candidate)
+// instead when something that could hide the counterpart was not read (a runtime use() prefix, a
+// handler path that is not a literal or a partial file in an api repo, for a route; a contract
+// entry, call or file that cannot be read, for a handler), and one location-less PASS when
+// everything matches and nothing is UNVERIFIED.
 //
 // runDiff(head, base, { changed, renames }) gives the diff-only parts, all UNVERIFIED (needs spec)
 // in v0.2a because no spec exists (runDiff is never called in audit):
@@ -276,6 +279,7 @@ function findHandlers(ctx, basePath) {
         if (raw === null) {
           out.unverified.push(unverified(`UNVERIFIED (candidate): the path of this ${method} handler is built at runtime, so it is not matched to a contract route; write the path as a string literal.`,
             { ...at, line: call.line, evidence: lineText(info.lines, call.line), match: redact(`${m} ${describe(call.args[0])}`) }));
+          doubts.push({ repo: repo.id, text: `the path of the ${method} handler at ${rel}:${call.line} is built at runtime`, fix: "write that path as a string literal" });
           continue;
         }
         sites.push({ owner, method: m, raw, at: { ...at, line: call.line } });
@@ -397,11 +401,18 @@ export function run(ctx) {
   }
   // With no contract route read at all, a handler cannot be judged to lack one.
   const routesRead = routes.routes.length > 0 || routes.unverified.length === 0;
+  // A contract entry, call or file that could not be read can hide a route: such handlers are not FAILed.
+  const unread = routes.unverified.filter((u) => u.reason.startsWith("UNVERIFIED (candidate)") && u.file !== null);
   if (routesRead) {
     for (const h of found.handlers) {
       if (routes.routes.some((r) => sameRoute(r, h))) continue;
       if (contractRepo !== null && contractRepo !== h.repo && !paired(contractRepo)) {
         results.push(unverified(redact(`UNVERIFIED (sibling not paired): handler ${h.key} has no route in the contract, and the contract's ${state(contractRepo)}; ${todo([contractRepo], "route")}.`), at(h)));
+      } else if (unread.length) {
+        const u = unread[0];
+        const [place, what] = u.line ? [`the contract entry at ${u.file}:${u.line}`, "entry"] : [`the contract file ${u.file}`, "file"];
+        const more = unread.length > 1 ? ` (and ${unread.length - 1} more such place${unread.length > 2 ? "s" : ""})` : "";
+        results.push(unverified(redact(`UNVERIFIED (candidate): handler ${h.key} has no route in the contract, but ${place} cannot be read${more}, so its route may be missed; make that ${what} readable, or add the route.`), at(h)));
       } else {
         results.push(fail(`Handler ${h.key} has no route in the contract; add the route or remove the handler.`, h));
       }

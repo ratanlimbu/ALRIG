@@ -21,6 +21,8 @@
 //   - a template whose idents miss the identity.isolationIdentifiers of an identity.isolationKey
 //     part: FAIL naming the missing parts;
 //   - anything else, or missing: UNVERIFIED (candidate).
+//   No checked call found in any file: one location-less UNVERIFIED (needs spec) naming
+//   identity.keyedCalls, and no PASS.
 //   identity.keyedCalls empty or null: one location-less UNVERIFIED (needs spec). With
 //   identity.isolationKey empty or null, one UNVERIFIED (needs spec) and every checked key is a
 //   candidate; with identity.isolationIdentifiers not listing each part, one UNVERIFIED (needs
@@ -169,8 +171,10 @@ function isolation(ctx, read) {
   for (const tier of ["api", "worker"]) for (const [id, files] of st.tierFiles(tier)) for (const f of files) scope.get(id).add(f);
   const graph = st.getGraph();
   const findings = [];
-  const examined = eachFile(st, read, scope, ISOLATION, "cache calls", findings, (info) => {
+  let checked = 0;
+  eachFile(st, read, scope, ISOLATION, "cache calls", findings, (info) => {
     for (const { call, mod } of checkedCalls(info, graph, mods)) {
+      checked++;
       const head = call.callee.join(".");
       if (call.args.length <= mod.keyArg) {
         findings.push(result(ISOLATION, "UNVERIFIED", `UNVERIFIED (candidate): this call has no argument at keyArg ${mod.keyArg}, so its cache key is not checked; check keyArg in identity.keyedCalls.`,
@@ -193,8 +197,12 @@ function isolation(ctx, read) {
       }
     }
   });
+  // No checked call at all: a wrong module or method list must not read as a pass.
+  if (!checked) {
+    out.push(needsSpec(ISOLATION, "identity.keyedCalls", "no call to a method of an identity.keyedCalls module was found, so no cache key is checked for isolation; check the module and methods in identity.keyedCalls."));
+  }
   out.push(...findings);
-  if (!out.length && examined) out.push(result(ISOLATION, "PASS", "Every checked cache key includes the isolation key.", { match: "cache keys isolated" }));
+  if (!out.length) out.push(result(ISOLATION, "PASS", "Every checked cache key includes the isolation key.", { match: "cache keys isolated" }));
   return out;
 }
 

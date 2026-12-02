@@ -112,10 +112,18 @@ test("a variable key is UNVERIFIED (candidate); so is a call with no argument at
     "UNVERIFIED (candidate): this call has no argument at keyArg 0, so its cache key is not checked; check keyArg in identity.keyedCalls."]]);
 });
 
-test("a get imported from another module, or a method not listed, gives nothing", (t) => {
+const NO_KEYED_CALL = "UNVERIFIED (needs spec): no call to a method of an identity.keyedCalls module was found, so no cache key is checked for isolation; "
+  + "check the module and methods in identity.keyedCalls.";
+
+test("a get imported from another module, or a method not listed, is not a checked call: with no other call, no PASS", (t) => {
   const src = 'import { get } from "../other";\nimport * as store from "../store";\nexport const a = get("seats");\nexport const b = store.has("seats");\n';
   const results = of(run(ctxOf(t, { api: { "src/routes/seats.ts": src } })), "S4.isolation");
-  assert.deepEqual(results.map((r) => r.status), ["PASS"]);
+  assert.deepEqual(results.map((r) => [r.status, r.file, r.line, r.match, r.reason]), [["UNVERIFIED", null, null, "identity.keyedCalls", NO_KEYED_CALL]]);
+});
+
+test("keyedCalls whose module is never called give one location-less UNVERIFIED (needs spec) naming identity.keyedCalls, and no PASS", (t) => {
+  const results = of(run(ctxOf(t, { identity: { keyedCalls: [{ module: "api:src/other.ts", methods: ["put"], keyArg: 0 }] } })), "S4.isolation");
+  assert.deepEqual(results.map((r) => [r.status, r.file, r.line, r.match, r.reason]), [["UNVERIFIED", null, null, "identity.keyedCalls", NO_KEYED_CALL]]);
 });
 
 test("named, aliased, default and require bindings of the module are checked", (t) => {

@@ -110,6 +110,28 @@ test("the interface directory is the interface file's directory, also for a modu
   assert.deepEqual(results.map((r) => r.status), ["PASS"]);
 });
 
+test("an interface at the repo root, or a ref starting with a wildcard, is one UNVERIFIED (needs spec), with no FAIL and no PASS for that repo", (t) => {
+  for (const iface of ["api:store.ts", "api:**/store.ts", "api:*"]) {
+    const api = { "store.ts": "export interface Store {}\n" };
+    const results = of(run(ctxOf(t, { api, shared: { interface: iface } })), "S5.interface");
+    assert.deepEqual(results.map((r) => [r.status, r.file, r.line, r.match]), [["UNVERIFIED", null, null, "sharedState.interface"]], iface);
+    assert.equal(results[0].reason, `UNVERIFIED (needs spec): sharedState.interface ${iface} resolves to the repo root, so imports inside the interface `
+      + "cannot be told from imports outside it; point it at the interface's own folder or file, below the repo root.");
+  }
+});
+
+test("with an interface at the repo root, another repo is still checked", (t) => {
+  const dir = tempDir("wr-s5-r-", t);
+  initRepo(join(dir, "api"), { "store.ts": "export {};\n", "src/a.ts": 'import Redis from "ioredis";\nexport { Redis };\n' });
+  initRepo(join(dir, "worker"), { "src/b.ts": 'import Redis from "ioredis";\nexport { Redis };\n' });
+  const p = { schemaVersion: 1, shape: "integration",
+    repos: [{ id: "api", path: "../api", tiers: ["api"] }, { id: "worker", path: "../worker", tiers: ["worker"] }],
+    sharedState: { ...SHARED, interface: "api:store.ts" }, commands: { api: { test: PASSING } } };
+  const ws = openWorkspace(join(dir, "api", ".claude", "webrig.json"), p);
+  const results = of(run({ ws, st: scanState(ws), paired: () => true }), "S5.interface");
+  assert.deepEqual(results.map(brief), [["S5.interface", "UNVERIFIED", null, null, null], ["S5.interface", "FAIL", "worker", "src/b.ts", 1]]);
+});
+
 test("a worker repo is scanned too, and an import in another repo is outside the interface", (t) => {
   const dir = tempDir("wr-s5-w-", t);
   initRepo(join(dir, "api"), { "src/shared-state/store.ts": "export {};\n", "src/shared-state/store.test.ts": "export {};\n" });

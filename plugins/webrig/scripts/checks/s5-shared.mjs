@@ -11,6 +11,9 @@
 //   file in any other repo is outside. `memory` maps to no package. An unknown backend name gives an
 //   UNVERIFIED (needs spec) naming it and the known ones are still checked; no sharedState.interface
 //   or no backends gives one UNVERIFIED (needs spec).
+//   An interface directory at the repo root (a root-level file, or a ref whose first segment is a
+//   wildcard) gives one UNVERIFIED (needs spec) naming sharedState.interface; files of that repo are
+//   not judged, and other repos still are.
 // - S5.contract-tests: runs commands.<repoId>.test + " " + the ref's path, as written, once, in the
 //   repo of sharedState.contractTests, through runProjectCommand. Exit 0 is a PASS; else a FAIL at the
 //   ref (file the ref's path, no line) with the command's reason, which is redacted. No contractTests or
@@ -81,6 +84,10 @@ function backendInterface(ctx, read) {
     return [needsSpec(INTERFACE, "sharedState.interface", `sharedState.interface ${shared.interface} names no file, so backend imports are not checked; correct the path.`)];
   }
   const dir = interfaceDir({ glob: st.refFiles(shared.interface).glob, files: iface.files });
+  // At the repo root, every file of the interface's repo would count as inside: that repo is not judged.
+  if (dir === "") {
+    out.push(needsSpec(INTERFACE, "sharedState.interface", `sharedState.interface ${shared.interface} resolves to the repo root, so imports inside the interface cannot be told from imports outside it; point it at the interface's own folder or file, below the repo root.`));
+  }
 
   const forbidden = new Map();   // package -> backend name
   for (const name of names) {

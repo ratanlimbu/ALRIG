@@ -7,6 +7,7 @@
 //   - comparison (=== == !== !=) of an expression ending in `.message` with a string or template;
 //   - call of includes, startsWith, endsWith, match or test whose receiver or an argument ends in
 //     `.message` (a bare `message` variable does not count).
+//   Test files (common.mjs isTestFile) are left out.
 //   Where errors.alCodeSource is "message-prefix", a match/test whose regex is a regex literal with
 //   source equal to errors.alCodePattern (flags ignored), `new RegExp("<alCodePattern>")`, or a
 //   one-name identifier the same file binds only to either, is allowed. With "message-prefix" and
@@ -33,7 +34,7 @@
 // Files are read only through the scan state's secret-gated lists (ctx.st).
 import { redact } from "../lib/secrets.mjs";
 import { lineText, describe } from "./s1-routes.mjs";
-import { literal, reader, fileDoubt, result, needsSpec, profileRef, eachFile } from "./common.mjs";
+import { literal, reader, fileDoubt, result, needsSpec, profileRef, eachFile, isTestFile } from "./common.mjs";
 
 const TEXT = "S3.message-text";
 const RENDER = "S3.render";
@@ -106,11 +107,11 @@ function messageText(ctx, read) {
   const pattern = prefix && isStr(errors.alCodePattern) ? errors.alCodePattern : null;
   // message-prefix without its pattern: a match/test may be the prefix parse, which cannot be told apart.
   const noPattern = prefix && pattern === null;
-  // The api tier's files, then those of errors.mapPath, each once.
+  // The api tier's files, then those of errors.mapPath, each once; test files are left out.
   const scope = new Map(st.repos.map((r) => [r.id, new Set()]));
-  for (const [id, files] of st.tierFiles("api")) for (const f of files) scope.get(id).add(f);
+  for (const [id, files] of st.tierFiles("api")) for (const f of files) if (!isTestFile(f)) scope.get(id).add(f);
   const map = isStr(errors.mapPath) ? st.refFiles(errors.mapPath) : null;
-  if (map?.repo) for (const f of map.files) scope.get(map.repo.id).add(f);
+  if (map?.repo) for (const f of map.files) if (!isTestFile(f)) scope.get(map.repo.id).add(f);
 
   const out = noPattern
     ? [needsSpec(TEXT, "errors.alCodePattern", "errors.alCodePattern is not set while errors.alCodeSource is message-prefix, so a parse of the code prefix cannot be told from message-text matching; set it to the pattern that reads the code prefix.")]

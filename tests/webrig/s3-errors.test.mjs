@@ -8,8 +8,10 @@ import { openWorkspace } from "../../plugins/webrig/scripts/lib/profile.mjs";
 import { scanState } from "../../plugins/webrig/scripts/lib/scan-state.mjs";
 import { MODULES, runChecks } from "../../plugins/webrig/scripts/checks/index.mjs";
 import * as S3 from "../../plugins/webrig/scripts/checks/s3-errors.mjs";
+import * as common from "../../plugins/webrig/scripts/checks/common.mjs";
 
 const { run } = S3;
+const isTestFile = (rel) => common.isTestFile(rel);
 
 const PATTERN = "^([A-Z0-9_]+): ";
 const ERRORS = {
@@ -82,6 +84,22 @@ test("comparing err.message with a string is a FAIL at its line, with the compar
   const r = of(results, "S3.message-text")[0];
   assert.equal(r.match, 'err.message === "Contoso customer blocked"');
   assert.equal(r.evidence, 'if (err.message === "Contoso customer blocked") return 1;');
+});
+
+test("test files (.test., .spec., a __tests__ folder) are left out of S3.message-text; a file only named like one is not", (t) => {
+  const src = 'export function f(err) {\n  if (err.message === "blocked") return 1;\n}\n';
+  const results = run(ctxOf(t, { api: {
+    "src/routes/orders.test.ts": src, "src/routes/orders.spec.js": src, "src/__tests__/orders.ts": src, "test/orders.test.mjs": src,
+    "src/routes/contest.ts": src,
+  } }));
+  assert.deepEqual(of(results, "S3.message-text").map(brief), [
+    ["S3.message-text", "FAIL", "api", "src/routes/contest.ts", 2, MESSAGE_FAIL],
+  ]);
+});
+
+test("isTestFile: .test. or .spec. before a JS or TS extension, or a __tests__ segment", () => {
+  for (const rel of ["a.test.ts", "src/a.spec.tsx", "src/a.test.mjs", "src/A.Test.JS", "src/__tests__/a.ts", "__tests__/a.js"]) assert.ok(isTestFile(rel), rel);
+  for (const rel of ["src/contest.ts", "src/a.test.json", "src/test/a.ts", "src/a.testing.ts", "src/x__tests__/a.ts"]) assert.ok(!isTestFile(rel), rel);
 });
 
 test("err.message.includes(…), a string on the left and err['message'] are each a FAIL", (t) => {

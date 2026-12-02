@@ -387,6 +387,36 @@ test("a runtime use() prefix makes a route with no handler UNVERIFIED (candidate
   assert.match(results[1].reason, /^UNVERIFIED \(candidate\): no handler was found for route GET \/other in the contract, but the use\(\) prefix at src\/server\.ts:6 is built at runtime/);
 });
 
+test("a handler path that is not a literal makes a route with no handler UNVERIFIED (candidate) naming it; a matched route stays matched", (t) => {
+  const ctx = ctxOf(t, {
+    "src/server.ts": SERVER,
+    "src/routes/orders.ts": ROUTER + 'const r = Router();\nr.get("/orders/:id", h);\nr.get(PATHS.users, h);\nexport default r;\n',
+    "src/contract.ts": table(["GET", "/api/orders/{id}"], ["GET", "/api/users"]),
+  });
+  const results = run(ctx);
+  assert.deepEqual(results.map((r) => [r.status, r.file, r.line, r.match]), [
+    ["UNVERIFIED", "src/routes/orders.ts", 4, "GET PATHS.users"],
+    ["UNVERIFIED", "src/contract.ts", 3, "GET /api/users"],
+  ]);
+  assert.equal(results[1].reason, "UNVERIFIED (candidate): no handler was found for route GET /api/users in the contract, but the path of the get handler "
+    + "at src/routes/orders.ts:4 is built at runtime, so its handler may be missed; write that path as a string literal, or add the handler.");
+});
+
+test("a contract entry that cannot be read makes a handler with no route UNVERIFIED (candidate) naming it; a matched handler stays matched", (t) => {
+  const ctx = ctxOf(t, {
+    "src/server.ts": SERVER,
+    "src/routes/orders.ts": ROUTER + 'const r = Router();\nr.get("/orders/:id", h);\nr.post("/extra", h);\nexport default r;\n',
+    "src/contract.ts": 'export const routes = [\n  { method: "GET", path: "/api/orders/{id}" },\n  { method: "GET", path: `${BASE}/users` },\n];\n',
+  });
+  const results = run(ctx);
+  assert.deepEqual(results.map((r) => [r.status, r.file, r.line, r.match]), [
+    ["UNVERIFIED", "src/contract.ts", 3, "{ method, path }"],
+    ["UNVERIFIED", "src/routes/orders.ts", 4, "POST /api/extra"],
+  ]);
+  assert.equal(results[1].reason, "UNVERIFIED (candidate): handler POST /api/extra has no route in the contract, but the contract entry at "
+    + "src/contract.ts:3 cannot be read, so its route may be missed; make that entry readable, or add the route.");
+});
+
 // ---------------------------------------------------------------- diff-only parts
 
 /** A context over one repo "api" holding the contract and api tiers, with the profile keys in `extra` (contract merged). */

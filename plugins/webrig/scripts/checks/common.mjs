@@ -43,6 +43,12 @@ export function profileRef(ctx, id, { key, label = key, value, so, form = "repoI
   return { repo: ref.repo, files };
 }
 
+/**
+ * True for a test file: `.test.` or `.spec.` before a JS or TS extension, or a path with a
+ * `__tests__` segment (case-insensitive).
+ */
+export const isTestFile = (rel) => /\.(test|spec)\.[cm]?[jt]sx?$/i.test(rel) || /(^|\/)__tests__\//i.test(rel);
+
 /** The literal string of an Expr: a string, or a template with no substitution; else null. */
 export function literal(e) {
   if (e?.kind === "string") return e.value;
