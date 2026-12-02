@@ -11,6 +11,7 @@ import { matchAny, toPosix, defaultCaseInsensitive } from "./lib/glob.mjs";
 import { listRepoFiles, readText, isSourceFile } from "./lib/files.mjs";
 import { SUPPORTED_SCHEMA, pathKey } from "./lib/profile.mjs";
 import { parseJsonc } from "./lib/imports.mjs";
+import { entriesFromText, firstHeading } from "./lib/registers.mjs";
 
 const TIER_ORDER = ["spa", "contract", "domain", "api", "worker"];
 const WORKER_PACKAGES = ["bullmq", "bull", "node-cron", "cron", "agenda", "@azure/service-bus", "amqplib", "kafkajs"];
@@ -246,48 +247,11 @@ function alSiblings(dir) {
 
 // ------------------------------------------------------------------ architecture
 
-function stripHtml(s) {
-  return s.replace(/<[^>]*>/g, " ")
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
-    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&")
-    .replace(/\s+/g, " ").trim();
-}
+const REGISTER_PATTERNS = { decisions: /^(D|ADR-)\d+$/, risks: /^[RN]\d+$/, provisional: /^P\d+$/ };
 
-/** Headings and table rows' first cells, in document order (design section 5.4). */
-function entriesOf(text, isHtml) {
-  const headings = [];
-  const cells = [];
-  if (isHtml) {
-    for (const m of text.matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi)) headings.push(stripHtml(m[2]));
-    for (const m of text.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi)) {
-      const cell = /<t[dh]\b[^>]*>([\s\S]*?)(<\/t[dh]\s*>|<t[dh]\b|$)/i.exec(m[1]);
-      if (cell) cells.push(stripHtml(cell[1]));
-    }
-    return { headings, cells };
-  }
-  let fenced = false;
-  for (const line of text.split(/\r?\n/)) {
-    if (/^\s{0,3}(```|~~~)/.test(line)) { fenced = !fenced; continue; }
-    if (fenced) continue;
-    const h = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
-    if (h) { headings.push(h[1]); continue; }
-    const row = /^\s*\|(.*)$/.exec(line);
-    if (row && !/^[\s|:-]+$/.test(row[1])) cells.push(row[1].split("|")[0].trim());
-  }
-  return { headings, cells };
-}
-
-const firstToken = (s) => (s.trim().split(/\s+/)[0] ?? "").replace(/^[*_`]+|[*_`]+$/g, "").replace(/[:.]+$/, "");
-
+/** Ids of the register entries in a document (design section 5.4). */
 function registerIds(text, isHtml) {
-  const { headings, cells } = entriesOf(text, isHtml);
-  const ids = [];
-  for (const entry of [...headings, ...cells]) {
-    const token = firstToken(entry);
-    if (REGISTER_PREFIXES.some(([, re]) => re.test(token))) ids.push(token);
-  }
-  return ids;
+  return entriesFromText(text, { html: isHtml, patterns: REGISTER_PATTERNS }).entries.map((e) => e.id);
 }
 
 function sortIds(ids) {
@@ -324,10 +288,6 @@ function registersFrom(ids) {
     evidence.provisional = idsOf("P");
   }
   return { patterns, evidence };
-}
-
-function firstHeading(text, isHtml) {
-  return entriesOf(text, isHtml).headings[0] ?? null;
 }
 
 /** Architecture sources, the ADR directory and register patterns across the profiled repos. */
