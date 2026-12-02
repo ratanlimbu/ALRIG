@@ -58,7 +58,7 @@
 // - An internal error of the recogniser sets `partial` on its path only.
 
 import { tokenize, scanTokens } from "./js-tokens.mjs";
-import { Recogniser, keyOf, requireOf } from "./js-recogniser.mjs";
+import { Recogniser, Chain, MAX_CHAIN, exportAssign, keyOf, requireOf } from "./js-recogniser.mjs";
 
 /**
  * @typedef {{ kind: "string", value: string, line: number }
@@ -183,7 +183,6 @@ export function shapesOf(text, ts = null) {
 // Past this nesting depth of the walk, the recogniser reads the file too, and when it stops early
 // its result is used. Its limit (1000) takes far more than 64 levels of AST nesting to reach.
 const TS_DEEP = 64;
-const MAX_CHAIN_TS = 64;
 const TS_LAZY = Symbol("lazy");
 
 /**
@@ -222,6 +221,19 @@ function hasParseError(ts, sf) {
     ts.forEachChild(n, push, pushAll);
   }
   return false;
+}
+
+/**
+ * The decorators of a node, each once: TypeScript 4.8 and later keep them in `modifiers`, older
+ * versions in `decorators`. Internal; exported for its test.
+ * @param {object} n  a TypeScript node
+ * @param {number} kind  `ts.SyntaxKind.Decorator`
+ * @returns {object[]}
+ */
+export function decoratorsOf(n, kind) {
+  const seen = new Set();
+  for (const m of [...(n.decorators ?? []), ...(n.modifiers ?? [])]) if (m && m.kind === kind) seen.add(m);
+  return [...seen];
 }
 
 const EQUALITY_KINDS = ["EqualsEqualsEqualsToken", "EqualsEqualsToken", "ExclamationEqualsEqualsToken", "ExclamationEqualsToken"];
@@ -274,7 +286,7 @@ class TsWalker {
   has(n, kind) { return (n.modifiers ?? []).some((m) => m.kind === kind); }
 
   decorators(n) {
-    for (const m of n.modifiers ?? []) if (m.kind === this.K.Decorator) this.expr(m.expression);
+    for (const d of decoratorsOf(n, this.K.Decorator)) this.expr(d.expression);
   }
 
   /** The value of a string literal, cooked by the tokenizer as the recogniser cooks it. */
@@ -317,7 +329,7 @@ class TsWalker {
         return;
       case K.ExpressionStatement: {
         const x = this.expr(n.expression);
-        if (x && top && x.assign) this.exportAssign(x.assign);
+        if (x && top && x.assign) exportAssign(this.out.exports, x.assign);
         return;
       }
       case K.IfStatement:
@@ -406,14 +418,6 @@ class TsWalker {
   forInit(init) {
     if (init.kind === this.K.VariableDeclarationList) this.declarations(init, false, false);
     else this.expr(init);
-  }
-
-  /** `module.exports = x`, `exports.N = x` and `module.exports.N = x` at the top level. */
-  exportAssign({ target, value }) {
-    const ex = this.out.exports;
-    if (target.length === 2 && target[0] === "module" && target[1] === "exports") ex.set("default", value);
-    else if (target.length === 2 && target[0] === "exports") ex.set(target[1], value);
-    else if (target.length === 3 && target[0] === "module" && target[1] === "exports") ex.set(target[2], value);
   }
 
   declarations(list, top, exported) {
@@ -558,7 +562,7 @@ class TsWalker {
     const a = this.start(q);
     const line = this.lineAt(a);
     const path = [q.text];
-    for (let k = names.length - 1; k >= 0 && path.length < MAX_CHAIN_TS; k--) {
+    for (let k = names.length - 1; k >= 0 && path.length < MAX_CHAIN; k--) {
       this.record("members", { object: path.slice(), prop: names[k].right.text, line }, a, names[k].end);
       path.push(names[k].right.text);
     }
@@ -788,57 +792,24 @@ class TsWalker {
       } else break;
     }
     const s = this.start(n);
-    const line = this.lineAt(s);
-    const e = this.primary(n);
-    let path = e && e.kind === "ident" ? e.path.slice() : null;
-    let base = path ? null : e;
-    let tail = [];
+    const ch = new Chain(this, this.primary(n), s, this.lineAt(s));
     let end = n.end;
-    const collapse = () => {
-      base = this.other(s, end);
-      path = null;
-      tail = [];
-    };
-    const member = (name) => {
-      if ((path ? path.length : tail.length) >= MAX_CHAIN_TS) collapse();
-      if (path) {
-        this.record("members", { object: path.slice(), prop: name, line }, s, end);
-        path.push(name);
-      } else tail.push(name);
-    };
     for (let k = links.length - 1; k >= 0; k--) {
       const l = links[k];
       end = l.end;
-      if (l.kind === K.PropertyAccessExpression) member(l.name.text);
+      if (l.kind === K.PropertyAccessExpression) ch.member(l.name.text, end);
       else if (l.kind === K.ElementAccessExpression) {
-        if (l.argumentExpression.kind === K.StringLiteral) member(this.cook(l.argumentExpression));
+        if (l.argumentExpression.kind === K.StringLiteral) ch.member(this.cook(l.argumentExpression), end);
         else {
           this.expr(l.argumentExpression);
-          collapse();
+          ch.collapse(end);
         }
       } else if (l.kind === K.TaggedTemplateExpression) {
         this.template(l.template);
-        collapse();
-      } else if (l.kind === K.CallExpression) {
-        const args = this.args(l.arguments);
-        const callee = path ?? (tail.length ? tail : null);
-        if (callee) {
-          const call = { kind: "call", callee: callee.slice(), args, line };
-          const entry = { callee: call.callee, args, line };
-          if (!path) {
-            call.receiver = this.mat(base);
-            entry.receiver = call.receiver;
-          }
-          this.record("calls", entry, s, end);
-          base = call;
-          path = null;
-          tail = [];
-        } else collapse();
-      }
+        ch.collapse(end);
+      } else if (l.kind === K.CallExpression) ch.call(this.args(l.arguments), end);
     }
-    if (path) return { kind: "ident", path, line };
-    if (tail.length) return this.other(s, end);
-    return base ?? this.other(s, end);
+    return ch.result(end) ?? this.other(s, end);
   }
 
   /** The start of a chain: a name, `this`, `super`, a parenthesised expression, `new`, `import(…)` or another expression. */

@@ -11,7 +11,8 @@ const NOT_PRIMARY = new Set([
   "finally", "for", "if", "in", "instanceof", "return", "switch", "throw", "try", "var", "while", "with",
 ]);
 
-const MAX_CHAIN = 64;
+// Links a member chain keeps before it is read as one `other` (shared with the TypeScript path).
+export const MAX_CHAIN = 64;
 // Tokens a JSX element may span before the reader gives up on it.
 const MAX_JSX_STEPS = 1e5;
 const ASSIGN_OPS = new Set(["=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??="]);
@@ -68,6 +69,72 @@ export function keyOf(tok) {
   if (tok.type !== "number") return tok.value;
   const n = Number(tok.value.replace(/_/g, "").replace(/n$/, ""));
   return Number.isNaN(n) ? tok.value : String(n);
+}
+
+/** `module.exports = x`, `exports.N = x` and `module.exports.N = x` at the top level, set in `exports`. */
+export function exportAssign(exports, { target, value }) {
+  if (target.length === 2 && target[0] === "module" && target[1] === "exports") exports.set("default", value);
+  else if (target.length === 2 && target[0] === "exports") exports.set(target[1], value);
+  else if (target.length === 3 && target[0] === "module" && target[1] === "exports") exports.set(target[2], value);
+}
+
+/**
+ * The member, call and collapse rules of a postfix chain, shared by both paths so they read chains
+ * the same way. `host` gives `record(kind, entry, a, b)`, `other(a, b)` and `mat(x)`; `end` is
+ * the offset the chain has reached when a step is taken.
+ */
+export class Chain {
+  constructor(host, e, s, line) {
+    this.host = host;
+    this.s = s;
+    this.line = line;
+    this.path = e && e.kind === "ident" ? e.path.slice() : null;
+    this.base = this.path ? null : e;
+    this.tail = [];
+  }
+
+  /** Whether a callee name is held (a path or a tail). */
+  named() { return this.path !== null || this.tail.length > 0; }
+
+  /** The chain so far becomes one `other`. */
+  collapse(end) {
+    this.base = this.host.other(this.s, end);
+    this.path = null;
+    this.tail = [];
+  }
+
+  member(name, end) {
+    if ((this.path ? this.path.length : this.tail.length) >= MAX_CHAIN) this.collapse(end);
+    if (this.path) {
+      this.host.record("members", { object: this.path.slice(), prop: name, line: this.line }, this.s, end);
+      this.path.push(name);
+    } else this.tail.push(name);
+  }
+
+  call(args, end) {
+    const callee = this.path ?? (this.tail.length ? this.tail : null);
+    if (!callee) {
+      this.collapse(end);
+      return;
+    }
+    const call = { kind: "call", callee: callee.slice(), args, line: this.line };
+    const entry = { callee: call.callee, args, line: this.line };
+    if (!this.path) {
+      call.receiver = this.host.mat(this.base);
+      entry.receiver = call.receiver;
+    }
+    this.host.record("calls", entry, this.s, end);
+    this.base = call;
+    this.path = null;
+    this.tail = [];
+  }
+
+  /** The Expr the chain reads as. */
+  result(end) {
+    if (this.path) return { kind: "ident", path: this.path, line: this.line };
+    if (this.tail.length) return this.host.other(this.s, end);
+    return this.base;
+  }
 }
 
 // An `other` Expr is built lazily: its idents are gathered only when it is stored in a shape.
@@ -129,7 +196,7 @@ export class Recogniser {
         continue;
       }
       const x = this.expression();
-      if (x && top && x.assign) this.exportAssign(x.assign);
+      if (x && top && x.assign) exportAssign(this.out.exports, x.assign);
       if (this.i === start) this.i++;
     }
     this.depth--;
@@ -425,14 +492,6 @@ export class Recogniser {
     }
     if ((isId(tk, "const") && !isId(n1, "enum")) || isId(tk, "let") || isId(tk, "var")) this.declaration(tk.value, top, true);
     // Any other export (function, class, enum, declare, …) is read by the statement loop.
-  }
-
-  /** `module.exports = x`, `exports.N = x` and `module.exports.N = x` at the top level. */
-  exportAssign({ target, value }) {
-    const ex = this.out.exports;
-    if (target.length === 2 && target[0] === "module" && target[1] === "exports") ex.set("default", value);
-    else if (target.length === 2 && target[0] === "exports") ex.set(target[1], value);
-    else if (target.length === 3 && target[0] === "module" && target[1] === "exports") ex.set(target[2], value);
   }
 
   declaration(kind, top, exported) {
@@ -1072,22 +1131,7 @@ export class Recogniser {
     const s = this.i;
     const e = this.primary();
     if (!e) return null;
-    const line = t[s].line;
-    let path = e.kind === "ident" ? e.path.slice() : null;
-    let base = path ? null : e;
-    let tail = [];
-    const collapse = () => {
-      base = this.other(s, this.i);
-      path = null;
-      tail = [];
-    };
-    const member = (name) => {
-      if ((path ? path.length : tail.length) >= MAX_CHAIN) collapse();
-      if (path) {
-        this.record("members", { object: path.slice(), prop: name, line }, s, this.i);
-        path.push(name);
-      } else tail.push(name);
-    };
+    const ch = new Chain(this, e, s, t[s].line);
     while (this.i < this.lim) {
       const k = this.i;
       const tk = t[k];
@@ -1095,7 +1139,7 @@ export class Recogniser {
         if (noCall) break;
         this.i++;
         this.template(tk);
-        collapse();
+        ch.collapse(this.i);
         continue;
       }
       if (tk.type !== "punct") break;
@@ -1104,7 +1148,7 @@ export class Recogniser {
         const nx = t[k + 1];
         if (nx && k + 1 < this.lim && nx.type === "ident") {
           this.i = k + 2;
-          member(nx.value);
+          ch.member(nx.value, this.i);
           continue;
         }
         if (v === "?." && (isP(nx, "(") || isP(nx, "["))) { this.i = k + 1; continue; }
@@ -1114,41 +1158,30 @@ export class Recogniser {
         const c = this.close(k);
         if (c === k + 2 && t[k + 1].type === "string") {
           this.i = c + 1;
-          member(t[k + 1].value);
+          ch.member(t[k + 1].value, this.i);
           continue;
         }
         this.scan(k + 1, Math.min(c, this.lim));
         this.i = c + 1;
-        collapse();
+        ch.collapse(this.i);
         continue;
       }
       if (v === "(") {
         if (noCall) break;
         const args = this.args(k);
-        const callee = path ?? (tail.length ? tail : null);
-        if (callee) {
-          const call = { kind: "call", callee: callee.slice(), args, line };
-          const entry = { callee: call.callee, args, line };
-          if (!path) { call.receiver = this.mat(base); entry.receiver = call.receiver; }
-          this.record("calls", entry, s, this.i);
-          base = call;
-          path = null;
-          tail = [];
-        } else collapse();
+        ch.call(args, this.i);
         continue;
       }
-      if (v === "<" && !noCall && (path || tail.length)) {
+      if (v === "<" && !noCall && ch.named()) {
         const a = this.angleEnd(k);
         if (a > 0 && a < this.lim && (isP(t[a], "(") || t[a].type === "template")) { this.i = a; continue; }
         break;
       }
       if (v === "!" && t[k - 1].line === tk.line) { this.i++; continue; }
-      if ((v === "++" || v === "--") && t[k - 1].line === tk.line) { this.i++; collapse(); }
+      if ((v === "++" || v === "--") && t[k - 1].line === tk.line) { this.i++; ch.collapse(this.i); }
       break;
     }
-    if (path) return { kind: "ident", path, line };
-    if (tail.length) return this.other(s, this.i);
-    return base;
+    return ch.result(this.i);
   }
 
   args(open) {

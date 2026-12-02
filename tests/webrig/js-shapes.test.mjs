@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { tokenize } from "../../plugins/webrig/scripts/lib/js-tokens.mjs";
-import { identsOf, shapesOf as shapesOfAnyPath, shapesOfTypeScript } from "../../plugins/webrig/scripts/lib/js-shapes.mjs";
+import { decoratorsOf, identsOf, shapesOf as shapesOfAnyPath, shapesOfTypeScript } from "../../plugins/webrig/scripts/lib/js-shapes.mjs";
 import { loadTypeScript } from "../../plugins/webrig/scripts/lib/imports.mjs";
 
 // Every source a test shapes is kept, and the parity test at the end runs each through both paths.
@@ -369,6 +369,20 @@ test("T3: yield* keeps its operand", () => {
 
 // ---------------------------------------------------------------- the TypeScript path
 
+test("T3: decorators are read from both node layouts, each once", () => {
+  const DECORATOR = 170;
+  const dec = (name) => ({ kind: DECORATOR, expression: name });
+  const [a, b, c] = [dec("a"), dec("b"), dec("c")];
+  const keyword = { kind: 1 };
+  // TypeScript before 4.8: decorators apart from modifiers.
+  assert.deepEqual(decoratorsOf({ decorators: [a, b], modifiers: [keyword] }, DECORATOR), [a, b]);
+  // TypeScript 4.8 and later: decorators among the modifiers.
+  assert.deepEqual(decoratorsOf({ modifiers: [a, keyword, b] }, DECORATOR), [a, b]);
+  // A node that has both, sharing nodes, counts each decorator once.
+  assert.deepEqual(decoratorsOf({ decorators: [a, b], modifiers: [a, b, keyword, c] }, DECORATOR), [a, b, c]);
+  assert.deepEqual(decoratorsOf({}, DECORATOR), []);
+});
+
 /**
  * TypeScript from WEBRIG_TEST_TYPESCRIPT_DIR: a directory holding node_modules/typescript, or the
  * typescript package directory itself (as invariants.test.mjs takes it). Null when the variable is unset.
@@ -381,6 +395,32 @@ function typescriptFromEnv() {
 
 const TS = typescriptFromEnv();
 const NO_TS = "set WEBRIG_TEST_TYPESCRIPT_DIR to a directory holding node_modules/typescript to run it";
+
+test("T3: with decorators in the pre-4.8 layout, the TypeScript path still reads them", { skip: TS ? false : NO_TS }, () => {
+  assert.notEqual(TS, "unloadable", "WEBRIG_TEST_TYPESCRIPT_DIR does not hold a loadable typescript package");
+  const K = TS.SyntaxKind;
+  // TypeScript whose trees put decorators in `decorators`, as TypeScript before 4.8 does.
+  const createSourceFile = (...a) => {
+    const sf = TS.createSourceFile(...a);
+    const move = (n) => {
+      const decs = (n.modifiers ?? []).filter((m) => m.kind === K.Decorator);
+      if (decs.length) {
+        Object.defineProperty(n, "decorators", { value: decs, configurable: true });
+        n.modifiers = n.modifiers.filter((m) => m.kind !== K.Decorator);
+      }
+      TS.forEachChild(n, move);
+      for (const d of decs) TS.forEachChild(d, move);
+    };
+    move(sf);
+    return sf;
+  };
+  const oldTs = new Proxy(TS, { get: (t, k) => (k === "createSourceFile" ? createSourceFile : t[k]) });
+  const src = ["class C {", "  @Get(\"/x\")", "  list(@Query(\"q\") q) { return q; }", "}", ""].join(String.fromCharCode(10));
+  const typed = shapesOfTypeScript(src, oldTs);
+  assert.notEqual(typed, null);
+  assert.deepEqual(typed.calls.map((c) => c.callee.join(".")), ["Get", "Query"]);
+  assert.deepEqual(typed, recognise(src));
+});
 
 test("parity: the TypeScript path gives the recogniser's shapes for every source above", { skip: TS ? false : NO_TS }, () => {
   assert.notEqual(TS, "unloadable", "WEBRIG_TEST_TYPESCRIPT_DIR does not hold a loadable typescript package");
