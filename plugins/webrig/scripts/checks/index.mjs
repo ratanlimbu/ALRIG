@@ -39,7 +39,8 @@ const TIERS = ["spa", "contract", "domain", "api", "worker", "control-plane", "d
 
 /**
  * Section 5.2, "Tiers expected", per shape; "X or Y" lists both and an optional tier counts as
- * listed. For `custom`, `null` and any other shape, the listed tiers are the profiled ones.
+ * listed. For `custom`, `null` and any other shape, the listed tiers are the profiled ones. On
+ * `spa-direct`, `contract` is listed too when `contract.path` is set ("S1 (if a contract exists)").
  */
 export const SHAPE_TIERS = {
   "spa-direct": ["spa", "data-plane", "bc-standard", "identity"],
@@ -67,13 +68,15 @@ export function PLACEHOLDER(partId) {
   return `${partId} arrives in WEBRIG v0.2.`;
 }
 
+const hasContractPath = (profile) => typeof profile.contract?.path === "string" && profile.contract.path !== "";
+
 /** Why the shape excludes a check, or null when it applies. */
 function shapeReason(check, profile) {
   const shape = profile.shape;
   if (typeof shape === "string" && Object.hasOwn(APPLIES, shape) && !APPLIES[shape].includes(check)) {
     return `${check} does not apply to the ${shape} shape.`;
   }
-  if (shape === "spa-direct" && check === "S1" && !(typeof profile.contract?.path === "string" && profile.contract.path !== "")) {
+  if (shape === "spa-direct" && check === "S1" && !hasContractPath(profile)) {
     return "S1 does not apply to the spa-direct shape without contract.path; set contract.path to run it.";
   }
   return null;
@@ -89,8 +92,10 @@ const tierText = (entry) => entry.split("|").join(" or ");
 function plan(ctx, checks, modules) {
   const profile = ctx.ws.profile ?? {};
   const known = typeof profile.shape === "string" && Object.hasOwn(SHAPE_TIERS, profile.shape);
-  const shapeName = known ? profile.shape : "custom";
-  const listed = (tier) => (known ? SHAPE_TIERS[profile.shape].includes(tier) : ctx.st.holdsTier(tier));
+  const contractListed = profile.shape === "spa-direct" && hasContractPath(profile);
+  const listed = (tier) => (known
+    ? SHAPE_TIERS[profile.shape].includes(tier) || (contractListed && tier === "contract")
+    : ctx.st.holdsTier(tier));
   const registered = new Map();
   for (const mod of modules) for (const part of mod.CHECK.parts) registered.set(part.id, part);
   const inScope = checks === null
@@ -106,8 +111,10 @@ function plan(ctx, checks, modules) {
     if (!part) { skipped.push({ id, reason: PLACEHOLDER(id) }); continue; }
     const entries = part.tiers ?? [];
     // Section 6.1: a part is excluded when a tier it reads is not listed for the shape.
-    if (!entries.every((entry) => entry.split("|").some((tier) => listed(tier)))) {
-      skipped.push({ id, reason: `${id} does not apply to the ${shapeName} shape.` });
+    const unlisted = entries.find((entry) => !entry.split("|").some((tier) => listed(tier)));
+    if (unlisted !== undefined) {
+      skipped.push({ id, reason: known ? `${id} does not apply to the ${profile.shape} shape.`
+        : `${id} does not apply because no repo profiles the ${tierText(unlisted)} tier.` });
       continue;
     }
     const missing = entries.filter((entry) => !entry.split("|").some((tier) => ctx.st.holdsTier(tier)));

@@ -70,11 +70,14 @@ test("spa-direct without contract.path skips S1 as a whole check", (t) => {
     { id: "S1.legacy", reason: "S1 does not apply to the spa-direct shape without contract.path; set contract.path to run it." },
   ]);
   assert.deepEqual(ids(without.results), []);
-  // With contract.path the check applies, and section 6.1 then excludes each part whose tiers spa-direct does not list.
-  const withPath = runChecks(ctxOf(t, ["spa", "contract", "api"], { shape: "spa-direct", contract: { path: "api:src" } }),
+});
+
+test("spa-direct with contract.path lists the contract tier, but not api", (t) => {
+  const s = stubs([["S1", [{ id: "S1.handlers", tiers: ["contract", "spa"] }, { id: "S1.breaking", tiers: ["contract", "api"] }]]]);
+  const out = runChecks(ctxOf(t, ["spa", "contract", "api"], { shape: "spa-direct", contract: { path: "api:src" } }),
     { checks: null, modules: s.modules });
-  assert.deepEqual(withPath.skipped.find((x) => x.id === "S1.handlers"),
-    { id: "S1.handlers", reason: "S1.handlers does not apply to the spa-direct shape." });
+  assert.deepEqual(ids(out.results), ["S1.handlers"]);
+  assert.deepEqual(out.skipped, [{ id: "S1.breaking", reason: "S1.breaking does not apply to the spa-direct shape." }]);
 });
 
 test("on integration a part reading spa is skipped, and one reading the optional api tier is not", (t) => {
@@ -115,11 +118,18 @@ test("an either-or tier is held when one of its tiers is held", (t) => {
   assert.deepEqual(out.results.map((x) => [x.id, x.status]), [["S5.interface", "FAIL"]]);
 });
 
-test("the custom shape lists the profiled tiers only, and a null shape behaves the same", (t) => {
+test("the custom shape lists the profiled tiers only, names the first unlisted tier, and a null shape behaves the same", (t) => {
   for (const shape of ["custom", null]) {
-    const s = stubs([["S4", [{ id: "S4.spa", tiers: ["spa"] }, { id: "S4.isolation", tiers: ["api", "contract"] }]]]);
+    const s = stubs([["S4", [
+      { id: "S4.spa", tiers: ["api", "spa", "worker"] },
+      { id: "S4.binding", tiers: ["spa|worker"] },
+      { id: "S4.isolation", tiers: ["api", "contract"] },
+    ]]]);
     const out = runChecks(ctxOf(t, ["api", "contract"], { shape }), { checks: null, modules: s.modules });
-    assert.deepEqual(out.skipped, [{ id: "S4.spa", reason: "S4.spa does not apply to the custom shape." }], String(shape));
+    assert.deepEqual(out.skipped, [
+      { id: "S4.spa", reason: "S4.spa does not apply because no repo profiles the spa tier." },
+      { id: "S4.binding", reason: "S4.binding does not apply because no repo profiles the spa or worker tier." },
+    ], String(shape));
     assert.deepEqual(ids(out.results), ["S4.isolation"], String(shape));
   }
 });
