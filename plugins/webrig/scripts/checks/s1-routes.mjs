@@ -277,7 +277,7 @@ function entryOf(e) {
 }
 
 /** A short, stable text for an Expr: what the UNVERIFIED item matched. */
-function describe(e) {
+export function describe(e) {
   if (!e) return "";
   switch (e.kind) {
     case "string": return JSON.stringify(e.value);

@@ -319,10 +319,14 @@ test("--checks S1 lists each unbuilt S1 part as skipped and skips invariants unl
   const both = run(p.profilePath, ["--checks", "S1", "--invariants"]);
   assert.equal(byId(both.out, "invariant.redis-iface").length, 1);
   const plain = run(p.profilePath);
-  assert.equal(plain.out.results.filter((x) => /^S\d\./.test(x.id)).length, 0);
-  // The default run takes every registered part: the S1 parts read the contract tier, which no repo profiles.
-  assert.deepEqual(plain.out.skipped, ["S1.handlers", "S1.legacy", "S1.breaking", "S1.expand-contract"]
-    .map((id) => ({ id, reason: `${id} does not apply because no repo profiles the contract tier.` })));
+  // The default run takes every registered part: S3.message-text reads only the api tier and passes;
+  // the S1 parts read the contract tier and S3.render the spa tier, which no repo profiles.
+  assert.deepEqual(plain.out.results.filter((x) => /^S\d\./.test(x.id)).map((x) => [x.id, x.status]), [["S3.message-text", "PASS"]]);
+  assert.deepEqual(plain.out.skipped, [
+    ...["S1.handlers", "S1.legacy", "S1.breaking", "S1.expand-contract"]
+      .map((id) => ({ id, reason: `${id} does not apply because no repo profiles the contract tier.` })),
+    { id: "S3.render", reason: "S3.render does not apply because no repo profiles the spa tier." },
+  ]);
 });
 
 test("--checks S1 on the integration shape exits 0 and lists the S1 parts as skipped", (t) => {

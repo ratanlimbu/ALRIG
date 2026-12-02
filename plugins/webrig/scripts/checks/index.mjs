@@ -20,9 +20,10 @@
 //   are shared by every check in the run.
 import { PART_IDS } from "../lib/part-ids.mjs";
 import * as s1 from "./s1-contract.mjs";
+import * as s3 from "./s3-errors.mjs";
 
 /** Registered check modules, in check order. */
-export const MODULES = [s1];
+export const MODULES = [s1, s3];
 
 const ALL = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"];
 
