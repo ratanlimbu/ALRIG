@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
-import { tempDir, writeTree, initRepo, commitAll, runNode, PLUGIN } from "./helpers.mjs";
+import { createRequire } from "node:module";
+import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, appendFileSync, symlinkSync } from "node:fs";
+import { tempDir, writeTree, initRepo, commitAll, runNode, materialise, PLUGIN } from "./helpers.mjs";
 import { PART_IDS } from "../../plugins/webrig/scripts/lib/part-ids.mjs";
 
 const RUNNER = join(PLUGIN, "scripts", "static-runner.mjs");
@@ -307,23 +308,47 @@ test("a value given to --invariants exits 2 with its own message", (t) => {
   assert.equal(r.stderr.trim(), "Option --invariants does not take a value; remove \"=…\" and run again.");
 });
 
-test("--checks S1 gives five v0.2 placeholders and skips invariants unless --invariants", (t) => {
+test("--checks S1 lists each unbuilt S1 part as skipped and skips invariants unless --invariants", (t) => {
   const p = project(t);
   const r = run(p.profilePath, ["--checks", "S1"]);
   assert.equal(r.code, 0, r.stderr);
-  const s1 = r.out.results.filter((x) => x.id.startsWith("S1."));
-  assert.equal(s1.length, 5);
-  assert.deepEqual(s1.map((x) => x.id), PART_IDS.filter((id) => id.startsWith("S1.")));
-  for (const x of s1) {
-    assert.equal(x.status, "UNVERIFIED");
-    assert.equal(x.reason, "S1 arrives in WEBRIG v0.2.");
-    assert.equal(x.file, null);
-  }
+  assert.equal(r.out.results.filter((x) => x.id.startsWith("S1.")).length, 0);
+  const s1 = PART_IDS.filter((id) => id.startsWith("S1."));
+  assert.deepEqual(r.out.skipped.map((x) => x.id), s1);
+  assert.equal(r.out.skipped.find((x) => x.id === "S1.schemas").reason, "S1.schemas is judged and arrives with review in WEBRIG v0.2.");
   assert.equal(byId(r.out, "invariant.redis-iface").length, 0);
   const both = run(p.profilePath, ["--checks", "S1", "--invariants"]);
   assert.equal(byId(both.out, "invariant.redis-iface").length, 1);
   const plain = run(p.profilePath);
-  assert.equal(plain.out.results.filter((x) => /^S\d\./.test(x.id)).length, 0);
+  // The default run takes every registered part: S3.message-text reads only the api tier and passes;
+  // S4.isolation and S4.binding read the api tier and name their unset identity keys, and S5.interface and S5.contract-tests name their unset sharedState keys; the S1 parts
+  // read the contract tier and S3.render and S4.spa the spa tier, which no repo profiles.
+  assert.deepEqual(plain.out.results.filter((x) => /^S\d\./.test(x.id)).map((x) => [x.id, x.status, x.reason.split(" is not set")[0]]), [
+    ["S3.message-text", "PASS", "No error handling matches on message text."],
+    ["S4.isolation", "UNVERIFIED", "UNVERIFIED (needs spec): identity.keyedCalls"],
+    ["S4.binding", "UNVERIFIED", "UNVERIFIED (needs spec): identity.bindingPath"],
+    ["S5.interface", "UNVERIFIED", "UNVERIFIED (needs spec): sharedState.interface"],
+    ["S5.contract-tests", "UNVERIFIED", "UNVERIFIED (needs spec): sharedState.contractTests"],
+  ]);
+  assert.deepEqual(plain.out.skipped, [
+    ...["S1.handlers", "S1.legacy", "S1.breaking", "S1.expand-contract"]
+      .map((id) => ({ id, reason: `${id} does not apply because no repo profiles the contract tier.` })),
+    { id: "S3.render", reason: "S3.render does not apply because no repo profiles the spa tier." },
+    { id: "S4.spa", reason: "S4.spa does not apply because no repo profiles the spa tier." },
+  ]);
+});
+
+test("--checks S1 on the integration shape exits 0 and lists the S1 parts as skipped", (t) => {
+  const p = project(t);
+  writeProfile(p.api, { ...p.profile, shape: "integration" });
+  commitAll(p.api, "integration shape");
+  for (const mode of ["diff", "audit"]) {
+    const r = run(p.profilePath, ["--checks", "S1", "--mode", mode]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(r.out.skipped, PART_IDS.filter((id) => id.startsWith("S1."))
+      .map((id) => ({ id, reason: "S1 does not apply to the integration shape." })));
+    assert.equal(r.out.results.filter((x) => x.id.startsWith("S1.")).length, 0);
+  }
 });
 
 test("an unknown check name or option exits 2", (t) => {
@@ -416,6 +441,24 @@ test("secrets.files applies to a sibling checked out with --ref", (t) => {
   assertNoLeak(p.profilePath, ["--ref", "web=paired"]);
 });
 
+test("collect gives the invariants and the checks one shared scan state", async (t) => {
+  const { collect, checkContext } = await import(pathToFileURL(RUNNER).href);
+  const { openWorkspace } = await import(pathToFileURL(join(PLUGIN, "scripts", "lib", "profile.mjs")).href);
+  const p = project(t);
+  const ws = openWorkspace(p.profilePath, p.profile);
+  const ctx = checkContext(ws);
+  // A spy over the scan state: the invariants read file lists through filesOf; the stub check captures ctx.st.
+  const read = [];
+  const shared = { ...ctx.st, filesOf: (repo) => { read.push(repo.id); return ctx.st.filesOf(repo); } };
+  let seen = null;
+  const stub = { CHECK: { id: "S1", parts: [{ id: "S1.handlers", tiers: [], diffOnly: false }] },
+    run: (c) => { seen = c.st; return []; } };
+  const out = collect(ws, p.profile, { ctx: { ...ctx, st: shared }, modules: [stub] });
+  assert.equal(seen, shared);
+  assert.ok(read.includes("api"));
+  assert.equal(out.results.filter((x) => x.id === "invariant.redis-iface" && x.status === "FAIL").length, 1);
+});
+
 test("secrets.files applies to a repo's base worktree in diff mode", async (t) => {
   const { collect } = await import(pathToFileURL(RUNNER).href);
   const { openWorkspace } = await import(pathToFileURL(join(PLUGIN, "scripts", "lib", "profile.mjs")).href);
@@ -428,7 +471,7 @@ test("secrets.files applies to a repo's base worktree in diff mode", async (t) =
   git(web, "worktree", "add", "-q", "--detach", tree, "main");
   t.after(() => { try { git(web, "worktree", "remove", "--force", tree); } catch { /* removed with the temp directory */ } });
   const baseWs = openWorkspace(p.profilePath, p.profile, { repoOverrides: { web: tree } });
-  const results = collect(baseWs, p.profile).filter((x) => x.id !== "secrets.scan");
+  const results = collect(baseWs, p.profile).results.filter((x) => x.id !== "secrets.scan");
   assert.deepEqual(results.filter((x) => x.id === "forbidden.no-dyn" && x.file === PROD), []);
   for (const text of [toJson({ mode: "diff", bases: {}, results }), toSarif({ results, profileRel: ".claude/webrig.json" })]) {
     assert.ok(!text.includes(LEAK));
@@ -532,7 +575,8 @@ test("a sibling below the top folder of its git repository is profile.stale, and
   assert.match(stale[0].reason, /top folder of its git repository/);
   assert.equal(r.out.bases.web, undefined);
   assert.deepEqual(byId(r.out, "invariant.web-console").map((x) => [x.status, x.file, x.new]), [["UNVERIFIED", "src/app.ts", true]]);
-  assert.match(byId(r.out, "invariant.web-console")[0].reason, /^Repo web is not the top folder of its git repository, so this finding is not judged/);
+  assert.equal(byId(r.out, "invariant.web-console")[0].reason,
+    "Repo web is below the top folder of its git repository, so its findings are UNVERIFIED; profile the repository root instead.");
 });
 
 // ---------------------------------------------------------------- fingerprints follow the matched text
@@ -569,4 +613,308 @@ test("a shallow sibling reports its failures UNVERIFIED, naming the missing base
   assert.deepEqual(f.map((x) => [x.status, x.file, x.line]), [["UNVERIFIED", "src/app.ts", 1]]);
   assert.match(f[0].reason, /^Repo web is a shallow clone, so this finding is not judged against a base; fetch its full history and run again \(the finding: This text matches/);
   assert.equal(r.out.bases.web, undefined);
+});
+
+test("a sibling whose base cannot be checked out reports its failures UNVERIFIED and says what to do", (t) => {
+  const ban = { id: "web-console", source: "D22", kind: "pattern-ban", pattern: "console\\.log\\(", in: ["web:src/**"] };
+  const p = project(t, { invariants: [ban],
+    repos: [{ id: "api", path: ".", tiers: ["api"] }, { id: "web", path: "../web", tiers: ["spa"] }] });
+  const web = join(p.ws, "web");
+  initRepo(web, { ...IGNORE, "src/app.ts": "console.log(1);\n" });
+  // git cannot record a new worktree when .git/worktrees is a file.
+  writeFileSync(join(web, ".git", "worktrees"), "");
+  const r = run(p.profilePath);
+  assert.equal(r.code, 0, JSON.stringify(r.out?.results));
+  const f = byId(r.out, "invariant.web-console");
+  assert.deepEqual(f.map((x) => [x.status, x.file, x.reason]), [["UNVERIFIED", "src/app.ts",
+    "Repo web could not be checked out at its base, so its findings are UNVERIFIED; run git worktree prune and run again."]]);
+});
+
+test("S1: a sibling at its default tip with no --ref makes a route with no handler UNVERIFIED (sibling not paired); --ref makes it FAIL", (t) => {
+  const ws = tempDir("wr-run-", t);
+  const web = join(ws, "web");
+  const api = join(ws, "api");
+  const table = (...paths) => `export const routes = [\n${paths.map((p) => `  { method: "GET", path: "${p}" },`).join("\n")}\n];\n`;
+  const profile = { schemaVersion: 1, shape: "spa-api",
+    repos: [{ id: "web", path: ".", tiers: ["spa", "contract"] }, { id: "api", path: "../api", tiers: ["api"] }],
+    contract: { path: "web:src/contract.ts", style: "route-table", routesExport: "routes", handlersPath: ["api:src/routes/**"], basePath: "/api" },
+    invariants: [], forbidden: [], ci: { format: "json" } };
+  initRepo(web, { ...IGNORE, ".claude/webrig.json": JSON.stringify(profile, null, 2), "src/contract.ts": table("/orders/{id}") });
+  initRepo(api, { ...IGNORE,
+    "src/server.ts": 'import express from "express";\nimport orders from "./routes/orders";\nconst app = express();\napp.use("/api", orders);\n',
+    "src/routes/orders.ts": 'import { Router } from "express";\nconst r = Router();\nr.get("/orders/:id", h);\nexport default r;\n' });
+  git(api, "checkout", "-q", "-b", "paired");
+  writeTree(api, { "src/routes/notes.ts": "export const note = 1;\n" });
+  commitAll(api, "paired change");
+  git(api, "checkout", "-q", "main");
+  git(web, "checkout", "-q", "-b", "feature");
+  writeTree(web, { "src/contract.ts": table("/orders/{id}", "/invoices") });
+  commitAll(web, "a route whose handler is in the paired api branch");
+  const profilePath = join(web, ".claude", "webrig.json");
+
+  const unpaired = run(profilePath);
+  assert.equal(unpaired.code, 0, unpaired.stderr);
+  const s1 = byId(unpaired.out, "S1.handlers");
+  assert.deepEqual(s1.map((x) => [x.status, x.repo, x.file, x.line, x.new]), [["UNVERIFIED", "web", "src/contract.ts", 3, true]]);
+  assert.match(s1[0].reason, /^UNVERIFIED \(sibling not paired\): .*--ref api=<branch>/);
+
+  const paired = run(profilePath, ["--ref", "api=paired"]);
+  assert.equal(paired.code, 1, paired.stderr);
+  assert.deepEqual(byId(paired.out, "S1.handlers").map((x) => [x.status, x.file, x.line, x.new, x.reason]),
+    [["FAIL", "src/contract.ts", 3, true, "Route GET /invoices in the contract has no handler; add the handler or remove the route."]]);
+
+  const audit = run(profilePath, ["--mode", "audit"]);
+  assert.deepEqual(byId(audit.out, "S1.handlers").map((x) => x.status), ["UNVERIFIED"]);
+});
+
+test("S1: a sibling api repo that is not checked out makes a route with no handler UNVERIFIED (sibling not paired)", (t) => {
+  const web = join(tempDir("wr-run-", t), "web");
+  const profile = { schemaVersion: 1, shape: "spa-api",
+    repos: [{ id: "web", path: ".", tiers: ["spa", "contract"] }, { id: "api", path: "../api", tiers: ["api"] }],
+    contract: { path: "web:src/contract.ts", style: "route-table", routesExport: "routes", handlersPath: ["api:src/routes/**"], basePath: "/api" },
+    invariants: [], forbidden: [], ci: { format: "json" } };
+  initRepo(web, { ...IGNORE, ".claude/webrig.json": JSON.stringify(profile, null, 2),
+    "src/contract.ts": 'export const routes = [\n  { method: "GET", path: "/orders/{id}" },\n];\n' });
+  git(web, "checkout", "-q", "-b", "feature");
+  const r = run(join(web, ".claude", "webrig.json"), ["--mode", "audit"]);
+  assert.equal(r.code, 0, r.stderr);
+  const s1 = byId(r.out, "S1.handlers");
+  assert.deepEqual(s1.map((x) => [x.status, x.repo, x.file, x.line]), [["UNVERIFIED", "web", "src/contract.ts", 2]]);
+  assert.match(s1[0].reason, /^UNVERIFIED \(sibling not paired\): .*repo api is not checked out; check it out or pass --ref api=<branch>/);
+});
+
+/** One repo "api" holding the contract and api tiers: GET /a and GET /b and a legacy file on main, then a feature branch. */
+function contractProject(t) {
+  const api = join(tempDir("wr-run-", t), "api");
+  const table = (...paths) => `export const routes = [\n${paths.map((p) => `  { method: "GET", path: "${p}" },`).join("\n")}\n];\n`;
+  const profile = { schemaVersion: 1, shape: "spa-api", repos: [{ id: "api", path: ".", tiers: ["contract", "api"] }],
+    contract: { path: "api:src/contract.ts", style: "route-table", routesExport: "routes" },
+    legacy: [{ id: "fabrikam-v1", paths: ["api:src/legacy/**"], status: "migrating" }],
+    invariants: [], forbidden: [], ci: { format: "json" } };
+  initRepo(api, { ...IGNORE, ".claude/webrig.json": JSON.stringify(profile, null, 2), "src/contract.ts": table("/a", "/b"),
+    "src/legacy/x.ts": "export const a = 1;\nexport const b = 2;\nexport const c = 3;\n" });
+  git(api, "checkout", "-q", "-b", "feature");
+  return { api, table, profilePath: join(api, ".claude", "webrig.json") };
+}
+
+test("S1 diff parts: a renamed route and a legacy edit are new UNVERIFIED (needs spec) in diff mode; audit has none of them", (t) => {
+  const p = contractProject(t);
+  writeTree(p.api, { "src/contract.ts": p.table("/a", "/b2"), "src/legacy/x.ts": "export const a = 1;\nexport const b = 22;\nexport const c = 3;\n" });
+  commitAll(p.api, "rename a route and edit a legacy file");
+  const diff = run(p.profilePath);
+  assert.equal(diff.code, 0, diff.stderr);
+  const parts = (out) => out.results.filter((x) => ["S1.legacy", "S1.breaking", "S1.expand-contract"].includes(x.id));
+  assert.deepEqual(parts(diff.out).map((x) => [x.id, x.status, x.file, x.line, x.evidence, x.new]), [
+    ["S1.legacy", "UNVERIFIED", "src/legacy/x.ts", 2, "export const b = 22;", true],
+    ["S1.breaking", "UNVERIFIED", "src/contract.ts", null, "GET /b", true],
+    ["S1.expand-contract", "UNVERIFIED", "src/contract.ts", null, "GET /b", true],
+  ]);
+  for (const x of parts(diff.out)) assert.match(x.reason, /^UNVERIFIED \(needs spec\): /);
+  const audit = run(p.profilePath, ["--mode", "audit"]);
+  assert.equal(audit.code, 0, audit.stderr);
+  assert.deepEqual(parts(audit.out), []);
+});
+
+test("diff mode: each tree's scan state is the same object for its run and for runDiff", async (t) => {
+  const { main } = await import(pathToFileURL(RUNNER).href);
+  const { MODULES } = await import(pathToFileURL(join(PLUGIN, "scripts", "checks", "index.mjs")).href);
+  const p = contractProject(t);
+  writeTree(p.api, { "src/contract.ts": p.table("/a") });
+  commitAll(p.api, "remove a route");
+  const runs = [];
+  let diffSeen = null;
+  const stub = { CHECK: { id: "S3", parts: [{ id: "S3.render", tiers: [], diffOnly: false }, { id: "S3.message-text", tiers: [], diffOnly: true }] },
+    run: (c) => { runs.push(c.st); return []; },
+    runDiff: (head, base) => { diffSeen = { head: head.st, base: base.st }; return []; } };
+  MODULES.push(stub);
+  t.after(() => MODULES.splice(MODULES.indexOf(stub), 1));
+  const code = await main(["--profile", p.profilePath, "--out", join(tempDir("wr-out-", t), "r.json")]);
+  assert.equal(code, 0);
+  assert.equal(runs.length, 2);
+  assert.notEqual(runs[0], runs[1]);
+  assert.equal(runs[0].repos[0].root, p.api);
+  assert.equal(diffSeen.head, runs[0]);
+  assert.equal(diffSeen.base, runs[1]);
+});
+
+test("S1 diff parts with the contract tier unheld: one existing UNVERIFIED (tier missing) each in diff mode, none in audit", (t) => {
+  const api = join(tempDir("wr-run-", t), "api");
+  const profile = { schemaVersion: 1, shape: "spa-api", repos: [{ id: "api", path: ".", tiers: ["api"] }],
+    invariants: [], forbidden: [], ci: { format: "json" } };
+  initRepo(api, { ...IGNORE, ".claude/webrig.json": JSON.stringify(profile, null, 2), "src/a.ts": "export const a = 1;\n" });
+  git(api, "checkout", "-q", "-b", "feature");
+  writeTree(api, { "src/b.ts": "export const b = 2;\n" });
+  commitAll(api, "unrelated");
+  const profilePath = join(api, ".claude", "webrig.json");
+  const parts = ["S1.legacy", "S1.breaking", "S1.expand-contract"];
+  const diff = run(profilePath);
+  assert.equal(diff.code, 0, diff.stderr);
+  assert.deepEqual(parts.map((id) => byId(diff.out, id).map((x) => [x.status, x.new, x.file])), parts.map(() => [["UNVERIFIED", false, null]]));
+  for (const id of parts) assert.match(byId(diff.out, id)[0].reason, /^UNVERIFIED \(tier missing\): /);
+  assert.equal(diff.out.skipped.some((x) => parts.includes(x.id)), false);
+  const audit = run(profilePath, ["--mode", "audit"]);
+  assert.equal(audit.code, 0, audit.stderr);
+  assert.deepEqual(parts.flatMap((id) => byId(audit.out, id)), []);
+  assert.deepEqual(byId(audit.out, "S1.handlers").map((x) => x.status), ["UNVERIFIED"]);
+});
+
+// ---------------------------------------------------------------- the platform and spa-api fixtures end to end
+
+const platformProfile = (root) => join(root, "contoso-api", ".claude", "webrig.json");
+// secrets.scan depends on whether gitleaks is installed, so the multisets leave it out.
+const idStatus = (out) => out.results.filter((x) => x.id !== "secrets.scan").map((x) => `${x.id} ${x.status}`).sort();
+const located = (results) => results.filter((x) => /^S\d\./.test(x.id) && x.status !== "PASS")
+  .map((x) => [x.id, x.status, x.repo, x.file, x.line]);
+const FIXED_IDS = ["secrets.scan", "profile.missing-key", "profile.stale", "profile.changed", "runner.no-base", "runner.no-typescript"];
+
+// Hand-listed from the platform fixture: contoso-api is the profile's repo, and contoso-web holds the contract.
+const PLATFORM_AUDIT = [
+  // No repo has TypeScript installed.
+  "runner.no-typescript UNVERIFIED",
+  // POST /orders has no handler; the DELETE handler has no route, and web is at its default branch tip.
+  "S1.handlers FAIL", "S1.handlers UNVERIFIED",
+  // The error map compares err.message with a string.
+  "S3.message-text FAIL",
+  // INVOICE_LOCKED is not rendered; the 404 body has no correlation id.
+  "S3.render FAIL", "S3.render UNVERIFIED",
+  // An access token is written to sessionStorage.
+  "S4.spa UNVERIFIED",
+  // The invoices cache key leaves out companyId.
+  "S4.isolation FAIL",
+  // Tenant binding reads claims.email.
+  "S4.binding UNVERIFIED",
+  // The cleanup job imports redis outside src/shared-state.
+  "S5.interface FAIL",
+  // The contract test script exits 0.
+  "S5.contract-tests PASS",
+].sort();
+
+const PLATFORM_LOCATED = [
+  ["S1.handlers", "FAIL", "web", "src/contract/routes.ts", 12],
+  ["S1.handlers", "UNVERIFIED", "api", "src/routes/customers.ts", 17],
+  ["S3.message-text", "FAIL", "api", "src/errors/map.ts", 6],
+  ["S3.render", "FAIL", "web", "src/contract/errors.ts", 4],
+  ["S3.render", "UNVERIFIED", "api", "src/errors/map.ts", 7],
+  ["S4.spa", "UNVERIFIED", "web", "src/auth/session.ts", 3],
+  ["S4.isolation", "FAIL", "api", "src/routes/customers.ts", 14],
+  ["S4.binding", "UNVERIFIED", "api", "src/auth/scope.ts", 11],
+  ["S5.interface", "FAIL", "api", "src/jobs/cleanup.ts", 1],
+];
+
+test("platform audit: the hand-listed id/status multiset, each part at its fixture line; exit 1", (t) => {
+  const root = materialise("platform", t);
+  const r = run(platformProfile(root), ["--mode", "audit", "--format", "json"]);
+  assert.equal(r.code, 1, r.stderr);
+  assert.deepEqual(idStatus(r.out), PLATFORM_AUDIT);
+  assert.deepEqual(located(r.out.results), PLATFORM_LOCATED);
+  assert.deepEqual(r.out.skipped, []);
+  assert.equal(r.out.results.filter((x) => x.id === "secrets.scan" && x.status === "FAIL").length, 0);
+  const reason = (id, status) => r.out.results.find((x) => x.id === id && x.status === status).reason;
+  assert.equal(reason("S1.handlers", "FAIL"), "Route POST /orders in the contract has no handler; add the handler or remove the route.");
+  assert.match(reason("S1.handlers", "UNVERIFIED"),
+    /^UNVERIFIED \(sibling not paired\): handler DELETE \/customers\/:param has no route in the contract, .*--ref web=<branch>/);
+  assert.equal(reason("S3.render", "FAIL"), "Error code INVOICE_LOCKED is not rendered by the SPA; add it to web:src/errors/** or map it to a rendered code.");
+  assert.equal(reason("S4.isolation", "FAIL"), "Cache key does not include company; build it from the isolation identifiers.");
+  for (const id of ["S3.render", "S4.spa", "S4.binding"]) assert.match(reason(id, "UNVERIFIED"), /^UNVERIFIED \(candidate\): /);
+});
+
+test("platform audit as SARIF: every ruleId is a part id or a fixed id", (t) => {
+  const root = materialise("platform", t);
+  const r = runNode(RUNNER, ["--profile", platformProfile(root), "--mode", "audit", "--format", "sarif"]);
+  assert.equal(r.code, 1, r.stderr);
+  const ids = JSON.parse(r.stdout).runs[0].results.map((x) => x.ruleId);
+  for (const id of ids) assert.ok(PART_IDS.includes(id) || FIXED_IDS.includes(id), id);
+  for (const part of ["S1.handlers", "S3.render", "S4.isolation", "S5.interface"]) assert.ok(ids.includes(part), part);
+});
+
+test("platform diff: a contract route added without a handler is the one new FAIL, in S1.handlers; exit 1", (t) => {
+  const root = materialise("platform", t);
+  const web = join(root, "contoso-web");
+  git(web, "checkout", "-q", "-b", "feature");
+  appendFileSync(join(web, "src", "contract", "routes.ts"), "export const cancelOrder = defineRoute({ method: \"DELETE\", path: \"/orders/:id\" });\n");
+  commitAll(web, "add a route without a handler");
+  const r = run(platformProfile(root), ["--format", "json"]);
+  assert.equal(r.code, 1, r.stderr);
+  assert.equal(r.out.mode, "diff");
+  assert.deepEqual(r.out.results.filter((x) => x.status === "FAIL" && x.new).map((x) => [x.id, x.repo, x.file, x.line, x.reason]),
+    [["S1.handlers", "web", "src/contract/routes.ts", 13, "Route DELETE /orders/:param in the contract has no handler; add the handler or remove the route."]]);
+});
+
+test("platform --checks S2 gives the v0.3 placeholders and no S2 result", (t) => {
+  const root = materialise("platform", t);
+  const r = run(platformProfile(root), ["--mode", "audit", "--checks", "S2", "--format", "json"]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(r.out.skipped, PART_IDS.filter((id) => id.startsWith("S2.")).map((id) => ({ id, reason: "S2 arrives in WEBRIG v0.3." })));
+  assert.deepEqual(r.out.results.filter((x) => /^S\d\./.test(x.id)), []);
+});
+
+/** A typescript package directory: from the repository root, or WEBRIG_TEST_TYPESCRIPT_DIR. */
+function typescriptDir() {
+  if (process.env.WEBRIG_TEST_TYPESCRIPT_DIR) return process.env.WEBRIG_TEST_TYPESCRIPT_DIR;
+  try {
+    return join(createRequire(join(process.cwd(), "package.json")).resolve("typescript/package.json"), "..");
+  } catch {
+    return null;
+  }
+}
+
+test("platform: with TypeScript in api and web, the check results are the same", { skip: typescriptDir() ? false : "typescript is not installed" }, async (t) => {
+  const { checkContext, pairedRepos } = await import(pathToFileURL(RUNNER).href);
+  const { openWorkspace, loadProfile } = await import(pathToFileURL(join(PLUGIN, "scripts", "lib", "profile.mjs")).href);
+  const { runChecks } = await import(pathToFileURL(join(PLUGIN, "scripts", "checks", "index.mjs")).href);
+  const root = materialise("platform", t);
+  const ws = openWorkspace(platformProfile(root), loadProfile(platformProfile(root)).profile);
+  const repos = ["contoso-api", "contoso-web"].map((d) => join(root, d));
+  for (const repo of repos) appendFileSync(join(repo, ".git", "info", "exclude"), "node_modules/\n");
+  const checks = () => {
+    const ctx = checkContext(ws, pairedRepos(ws, "api", {}));
+    return { ctx, results: runChecks(ctx, { audit: true }).results };
+  };
+  const plain = checks();
+  for (const repo of repos) {
+    mkdirSync(join(repo, "node_modules"), { recursive: true });
+    symlinkSync(typescriptDir(), join(repo, "node_modules", "typescript"), "junction");
+  }
+  const typed = checks();
+  for (const id of ["api", "web"]) assert.ok(typed.ctx.st.tsFor(typed.ctx.st.repos.find((x) => x.id === id)), `typescript loads in ${id}`);
+  assert.deepEqual(typed.results, plain.results);
+  assert.deepEqual(located(typed.results), PLATFORM_LOCATED);
+});
+
+test("platform: each file is parsed once per scan state across S1, S3, S4 and S5, with the same results", async (t) => {
+  const { checkContext, pairedRepos } = await import(pathToFileURL(RUNNER).href);
+  const { openWorkspace, loadProfile } = await import(pathToFileURL(join(PLUGIN, "scripts", "lib", "profile.mjs")).href);
+  const { runChecks } = await import(pathToFileURL(join(PLUGIN, "scripts", "checks", "index.mjs")).href);
+  const { scanState } = await import(pathToFileURL(join(PLUGIN, "scripts", "lib", "scan-state.mjs")).href);
+  const { shapesOf } = await import(pathToFileURL(join(PLUGIN, "scripts", "lib", "js-shapes.mjs")).href);
+  const root = materialise("platform", t);
+  const ws = openWorkspace(platformProfile(root), loadProfile(platformProfile(root)).profile);
+  const plain = checkContext(ws, pairedRepos(ws, "api", {}));
+  const parses = new Map();
+  const parse = (text, ts, file) => { parses.set(file, (parses.get(file) ?? 0) + 1); return shapesOf(text, ts); };
+  const counted = { ...plain, st: scanState(plain.ws, { parse }) };
+  const results = runChecks(counted, { audit: true }).results;
+  assert.ok(parses.size > 5, `${parses.size} files parsed`);
+  assert.deepEqual([...parses].filter(([, n]) => n !== 1), []);
+  assert.deepEqual(results, runChecks(plain, { audit: true }).results);
+});
+
+test("spa-api audit: S5 is skipped for the shape, and every other built part passes; exit 0", (t) => {
+  const root = materialise("spa-api", t);
+  const profilePath = join(root, ".claude", "webrig.json");
+  const r = run(profilePath, ["--mode", "audit", "--format", "json"]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(r.out.skipped, ["S5.interface", "S5.contract-tests"].map((id) => ({ id, reason: "S5 does not apply to the spa-api shape." })));
+  assert.deepEqual(idStatus(r.out), [
+    "runner.no-typescript UNVERIFIED",
+    "S1.handlers PASS", "S3.message-text PASS", "S3.render PASS",
+    "S4.spa PASS", "S4.isolation PASS", "S4.binding PASS",
+  ].sort());
+  // The ADR folder is the decisions register; ADR-0001 is also an architecture source, as detect proposes.
+  const reg = runNode(join(PLUGIN, "scripts", "registers.mjs"), ["--profile", profilePath]);
+  assert.equal(reg.code, 0, reg.stderr);
+  assert.deepEqual(JSON.parse(reg.stdout).registers.decisions.map((e) => [e.id, e.status, e.source]), [
+    ["ADR-0001", "accepted", "app:docs/adr/0001-record-architecture.md"],
+    ["ADR-0002", "accepted", "app:docs/adr/0002-keep-tokens-in-the-msal-cache.md"],
+  ]);
 });

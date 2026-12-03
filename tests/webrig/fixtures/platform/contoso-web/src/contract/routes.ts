@@ -8,3 +8,5 @@ export function defineRoute(route: Route): Route {
 }
 
 export const getCustomer = defineRoute({ method: "GET", path: "/customers/:id" });
+export const listInvoices = defineRoute({ method: "GET", path: "/customers/:id/invoices" });
+export const createOrder = defineRoute({ method: "POST", path: "/orders" });

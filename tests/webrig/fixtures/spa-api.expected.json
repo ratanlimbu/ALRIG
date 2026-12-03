@@ -31,7 +31,7 @@
     }
   },
   "evidence": {
-    "/architecture/adrDir": "Directory named adr holding 1 file named NNNN-*.md",
+    "/architecture/adrDir": "Directory named adr holding 2 files named NNNN-*.md",
     "/architecture/sources/0": "File name mentions architecture, decisions or ADR",
     "/commands/app": "package.json scripts lint, test, typecheck; lockfile package-lock.json",
     "/contract/path": "Directory named contract",
@@ -50,6 +50,7 @@
     { "key": "signoff.owners", "recommended": "your git identity", "why": "A change in the sign-off scope needs a named person to sign it off." },
     { "key": "invariants", "recommended": [], "why": "State each rule with a source id, or none." },
     { "key": "contract.style", "recommended": "openapi", "why": "The contract check reads routes in this style; without it, its route parts are unverified." },
+    { "key": "errors.codesExport", "recommended": null, "why": "Name the export that holds the API error codes." },
     { "key": "identity.keyedCalls", "recommended": [], "why": "The isolation check reads cache and shared-state keys only in the calls listed here." },
     { "key": "observability.personalDataFields", "recommended": ["email", "name", "phone"], "why": "Logs and telemetry are checked for these personal data fields." }
   ]

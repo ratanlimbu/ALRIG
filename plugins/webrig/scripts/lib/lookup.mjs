@@ -85,13 +85,14 @@ function cacheFile(repoRoot, cacheDir, kind = "lookup") {
 }
 
 /**
- * True the first time it is asked about this profile at its current modification time, so a
- * guard says a profile problem once rather than on every call; records the answer in the lookup
- * cache directory. When that directory cannot be used it answers true every time. Never throws.
+ * True the first time `guard` ("read" or "write") asks about this profile at its current
+ * modification time, so each guard says a profile problem once rather than on every call; records
+ * the answer in the lookup cache directory, as notice-<guard>-<hash>.json. When that directory
+ * cannot be used it answers true every time. Never throws.
  */
-export function noticeOnce(profilePath, opts = {}) {
+export function noticeOnce(profilePath, guard, opts = {}) {
   try {
-    const entry = cacheFile(profilePath, opts.cacheDir, "notice");
+    const entry = cacheFile(profilePath, opts.cacheDir, `notice-${guard}`);
     const mtimeMs = mtimeOf(profilePath);
     try {
       const c = JSON.parse(readFileSync(entry.file, "utf8"));

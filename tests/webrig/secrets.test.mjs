@@ -135,6 +135,16 @@ test("redact replaces each match", () => {
   assert.equal(redact("clean text"), "clean text");
 });
 
+test("redact masks the credentials of a scheme://user:pass@host URL and keeps scheme and host", () => {
+  const pw = "pa" + "ss";
+  assert.equal(redact("at redis://user:" + pw + "@host:6379/0 now"), "at redis://[redacted]@host:6379/0 now");
+  assert.equal(redact("postgres://:" + pw + "@db.contoso.example/app"), "postgres://[redacted]@db.contoso.example/app");
+  assert.equal(redact("mongodb+srv://u:" + pw + "@a.example,b.example"), "mongodb+srv://[redacted]@a.example,b.example");
+  for (const clean of ["https://contoso.example:8443/a", "mailto:user@contoso.example", "https://user@contoso.example/", "a:b@c"]) {
+    assert.equal(redact(clean), clean);
+  }
+});
+
 test("redact leaves no fragment of overlapping matches", () => {
   const hdr = "-----BEGIN " + "RSA PRIVATE KEY-----";
   assert.equal(redact("a " + hdr + " b"), "a [redacted]");

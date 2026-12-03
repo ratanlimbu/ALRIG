@@ -11,7 +11,7 @@ const DETECT = join(PLUGIN, "scripts", "detect.mjs");
 const SECRET_VALUE = "do-not-print";
 
 // Fixture name -> the profile repo inside it ("." = the fixture root is the repo).
-const FIXTURE_REPOS = { "spa-api": ".", integration: ".", platform: "contoso-api" };
+const FIXTURE_REPOS = { "spa-api": ".", "spa-direct": ".", integration: ".", platform: "contoso-api" };
 
 /** Replace the temp root (native and POSIX forms) with <root> in every string. */
 function normalise(value, root) {

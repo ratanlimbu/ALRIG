@@ -12,13 +12,14 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadProfile, openWorkspace, pathKey } from "./lib/profile.mjs";
 import {
-  isGitRepo, isShallow, showPrefix, revParse, defaultBranch, mergeBase, addWorktree, removeWorktree, renamesSince, changedLines,
+  isGitRepo, isShallow, showPrefix, revParse, defaultBranch, mergeBase, addWorktree, removeWorktree, renamesSince, changedLines, atDefaultTip,
 } from "./lib/git.mjs";
 import { classify, classifyAudit } from "./lib/classify.mjs";
 import { assignFingerprints } from "./lib/fingerprint.mjs";
 import { toJson, toSarif, exitCode } from "./lib/output.mjs";
-import { PART_IDS } from "./lib/part-ids.mjs";
 import { toPosix } from "./lib/glob.mjs";
+import { scanState } from "./lib/scan-state.mjs";
+import { runChecks, runDiffChecks } from "./checks/index.mjs";
 import { checkFreshness } from "./freshness.mjs";
 import { runInvariants } from "./invariants.mjs";
 import { runSecretScan } from "./secret-scan.mjs";
@@ -58,30 +59,62 @@ function canonical(v) {
   return JSON.stringify(sort(v)) ?? "undefined";
 }
 
+/** `ws` with `rules` applied over its profile, so the same rules govern every consumer. */
+const effective = (ws, rules) => ({ ...ws, profile: { ...ws.profile, ...rules } });
+
 /**
- * Freshness, invariants and the secret scan over `ws`, with `rules` applied over its profile so
- * the same rules govern every consumer. `opts.checks` narrows the run (section 17): invariants
- * then run only with `opts.invariants`, and each named check that v0.1 lacks gives one
- * location-less UNVERIFIED per part id.
+ * The context the checks run with (checks/index.mjs). `paired` says whether a sibling repo is
+ * checked out at a paired branch (the runner passes pairedRepos); every repo counts as paired by default.
+ * @param {Workspace} ws with the rules applied
+ * @param {(repoId: string) => boolean} [paired]
+ */
+export const checkContext = (ws, paired = () => true) => ({ ws, st: scanState(ws), paired });
+
+/**
+ * Freshness, invariants, the secret scan and the registered check parts over `ws`, with `rules`
+ * applied over its profile. `opts.checks` narrows the run (section 17): invariants then run only
+ * with `opts.invariants`, and parts of the named checks that are not built yet are listed in
+ * `skipped`. Parts the shape excludes are listed in `skipped` too. `opts.ctx`, when given, is the
+ * checkContext of `ws` with `rules` applied, so a caller can reuse its scan state; the invariants
+ * and the checks share that one scan state. `opts.modules` replaces the registered check modules (tests).
+ * `opts.audit` is true in audit mode, where diff-only parts emit nothing.
  * @param {Workspace} ws
  * @param {object} rules the RULE_KEYS values to apply
- * @param {{ invariants?: boolean, checks?: string[]|null }} [opts]
- * @returns {Result[]} with fingerprints assigned
+ * @param {{ invariants?: boolean, checks?: string[]|null, paired?: (repoId: string) => boolean, ctx?: object, modules?: object[], audit?: boolean }} [opts]
+ * @returns {{ results: Result[], skipped: { id: string, reason: string }[] }} results with fingerprints assigned
  */
 export function collect(ws, rules, opts = {}) {
-  const eff = { ...ws, profile: { ...ws.profile, ...rules } };
+  const ctx = opts.ctx ?? checkContext(effective(ws, rules), opts.paired);
+  const eff = ctx.ws;
   const checks = opts.checks ?? null;
   const results = [...checkFreshness(eff).results];
   if (checks === null || opts.invariants === true) {
-    results.push(...runInvariants(eff, { invariants: eff.profile.invariants, forbidden: eff.profile.forbidden }));
+    results.push(...runInvariants(eff, { invariants: eff.profile.invariants, forbidden: eff.profile.forbidden }, ctx.st));
   }
   results.push(...runSecretScan(eff));
-  for (const check of checks ?? []) {
-    for (const id of PART_IDS.filter((p) => p.startsWith(`${check}.`))) {
-      results.push(locationless(id, "UNVERIFIED", `${check} arrives in WEBRIG v0.2.`));
+  const checked = runChecks(ctx, { checks, audit: opts.audit === true, ...(opts.modules ? { modules: opts.modules } : {}) });
+  results.push(...checked.results);
+  return { results: assignFingerprints(results), skipped: checked.skipped };
+}
+
+/**
+ * Section 17 pairing, in this order: the profile's own repo is paired; a repo that is not checked
+ * out is unpaired (nothing of it was checked); a repo named by --ref is paired; any other repo is
+ * paired unless its checkout's HEAD is at its default branch tip. Memoised per repo id.
+ * @param {Workspace} ws the head workspace
+ * @param {string|null} ownId the profile's own repo id
+ * @param {Record<string, string>} refs the --ref pairs
+ * @returns {(repoId: string) => boolean}
+ */
+export function pairedRepos(ws, ownId, refs) {
+  const memo = new Map();
+  return (id) => {
+    if (!memo.has(id)) {
+      const repo = ws.repos.find((r) => r.id === id);
+      memo.set(id, id === ownId || (repo?.exists === true && (Object.hasOwn(refs, id) || !atDefaultTip(repo.root))));
     }
-  }
-  return assignFingerprints(results);
+    return memo.get(id);
+  };
 }
 
 // ---------------------------------------------------------------- arguments
@@ -151,7 +184,7 @@ function parsePairs(option, entries, repoIds) {
 
 // ---------------------------------------------------------------- base resolution
 
-/** @typedef {{ cause: string, fix: string }} NoBase why a repo has no base, and what to do */
+/** @typedef {{ cause: string, fix: string, unjudged?: string }} NoBase why a repo has no base, what to do, and the reason its unjudged findings get when that has its own sentence */
 
 /**
  * The base commit of a repo, or why there is none (section 17: a shallow clone or a missing
@@ -174,12 +207,18 @@ function resolveBase(label, root, explicit, id = null) {
 }
 
 const worktreeFailed = (label, sha) =>
-  ({ cause: `The base ${sha.slice(0, 12)} of ${label.charAt(0).toLowerCase()}${label.slice(1)} cannot be checked out`, fix: "check the repository and the free disk space" });
+  ({ cause: `The base ${sha.slice(0, 12)} of ${label.charAt(0).toLowerCase()}${label.slice(1)} cannot be checked out`, fix: "check the repository and the free disk space",
+    unjudged: `${label} could not be checked out at its base, so its findings are UNVERIFIED; run git worktree prune and run again.` });
 /** A sibling without a base: compared with nothing, so its failures cannot be judged and are reported UNVERIFIED. */
 const siblingReason = (b) => `${b.cause}, so its findings are reported UNVERIFIED instead of FAIL; ${b.fix}.`;
-/** The reason of a sibling's FAIL that has no base to be judged against, keeping what was found. */
-const unjudgedReason = (cause, reason) =>
-  `${cause}, so this finding is not judged against a base; fetch its full history and run again (the finding: ${String(reason).replace(/[.\s]+$/, "")}).`;
+/**
+ * The reason of a sibling's FAIL that has no base to be judged against: the sentence a worktree
+ * failure or a repo below its top folder gives, else the cause, keeping what was found.
+ */
+const unjudgedReason = (noBase, reason) => noBase.unjudged ??
+  `${noBase.cause}, so this finding is not judged against a base; fetch its full history and run again (the finding: ${String(reason).replace(/[.\s]+$/, "")}).`;
+const belowTop = (id) =>
+  ({ unjudged: `Repo ${id} is below the top folder of its git repository, so its findings are UNVERIFIED; profile the repository root instead.` });
 /** The profile's repo without a base: the base rules are unknown, so the run must fail. */
 const profileReason = (b) => `${b.cause}, so the profile rules cannot be checked against a base; ${b.fix} and run again.`;
 
@@ -309,15 +348,15 @@ function run(values, temp) {
       profileRel: toPosix(relative(own ? ws.profileRepoRoot : ws.runtimeWorkspaceRoot, profilePath)) };
   };
 
-  const finish = (ws, mode, bases, results, rules, mustFail = false) => {
+  const finish = (ws, mode, bases, results, skipped, rules, mustFail = false) => {
     const ci = isObj(rules.ci) ? rules.ci : {};
     const format = values.format ?? ci.format ?? "sarif";
     if (!["json", "sarif"].includes(format)) {
       throw new RunnerError(`ci.format in the profile is ${JSON.stringify(format)}; set it to json or sarif, or pass --format.`);
     }
     const text = format === "json"
-      ? toJson({ mode, bases, results })
-      : toSarif({ results, ...sarifAnchors(ws), accepted: acceptedList(rules) });
+      ? toJson({ mode, bases, results, skipped })
+      : toSarif({ results, ...sarifAnchors(ws), accepted: acceptedList(rules), skipped });
     writeReport(text, values.out);
     const code = exitCode(results, { failOn: ci.failOn ?? "new", failOnUnverified: ci.failOnUnverified === true }, mode);
     return mustFail ? Math.max(code, 1) : code;
@@ -326,7 +365,9 @@ function run(values, temp) {
   if (values.mode === "audit") {
     const headWs = openWorkspace(profilePath, head.profile, { repoOverrides: headRootsOf(natural) });
     const rules = rulesOf(head.profile);
-    return finish(headWs, "audit", {}, classifyAudit(collect(headWs, rules, narrow), acceptedSet(rules)), rules);
+    const paired = pairedRepos(headWs, ownRepo(headWs)?.id ?? null, pairs.ref);
+    const { results, skipped } = collect(headWs, rules, { ...narrow, paired, audit: true });
+    return finish(headWs, "audit", {}, classifyAudit(results, acceptedSet(rules)), skipped, rules);
   }
 
   // Diff: the base of each existing repo, materialised as a detached worktree.
@@ -418,8 +459,20 @@ function run(values, temp) {
   }
   const notTopResults = [...notTop].map(([id, reason]) => locationless("profile.stale", "UNVERIFIED", reason, id));
 
-  const headResults = [...noBaseResults, ...notTopResults, ...changedResults, ...collect(headWs, rules, narrow)];
+  // One scan state per tree, shared by the head (or base) run and the diff-only parts. The base
+  // run takes the head's pairing, so a finding keeps its status across the two runs.
+  const paired = pairedRepos(headWs, profileRepoId, pairs.ref);
+  const headCtx = checkContext(effective(headWs, rules), paired);
+  const collected = collect(headWs, rules, { ...narrow, ctx: headCtx });
+  const headResults = [...noBaseResults, ...notTopResults, ...changedResults, ...collected.results];
   const compared = Object.keys(baseRoots).filter(inHead);
+  const renames = new Map();
+  const changed = new Map();
+  for (const id of compared) {
+    const root = headWs.repos.find((r) => r.id === id).root;
+    renames.set(id, renamesSince(root, bases[id]));
+    changed.set(id, changedLines(root, bases[id]));
+  }
   let baseResults = [];
   if (compared.length) {
     const opened = openWorkspace(profilePath, scope, { repoOverrides: { ...pairs.repo, ...baseRoots } });
@@ -430,16 +483,13 @@ function run(values, temp) {
       // A repo without a base is not compared: its findings all count as new.
       repos: opened.repos.map((r) => (compared.includes(r.id) ? r : { ...r, exists: false })),
     };
-    baseResults = collect(baseWs, rules, narrow);
+    const baseCtx = checkContext(effective(baseWs, rules), paired);
+    baseResults = collect(baseWs, rules, { ...narrow, ctx: baseCtx }).results;
+    // Diff-only parts compare the head with the base; their findings join the head results only.
+    const diffOnly = runDiffChecks(headCtx, baseCtx, { changed, renames }, { checks: narrow.checks });
+    headResults.push(...assignFingerprints(diffOnly.results));
   }
 
-  const renames = new Map();
-  const changed = new Map();
-  for (const id of compared) {
-    const root = headWs.repos.find((r) => r.id === id).root;
-    renames.set(id, renamesSince(root, bases[id]));
-    changed.set(id, changedLines(root, bases[id]));
-  }
   const results = classify(headResults, baseResults, { renames, changed, acceptedFingerprints: acceptedSet(rules) })
     .map((r) => {
       // Never waived by the accepted list: one changes that list, the other leaves it unchecked.
@@ -449,13 +499,13 @@ function run(values, temp) {
       // A sibling compared with nothing: its failures cannot be called new, so they are not
       // FAILs. The profile's own repo keeps its FAILs, and the run fails anyway (profileNoBase).
       if (r.status === "FAIL" && r.repo !== profileRepoId) {
-        const cause = noBase.has(r.repo) ? noBase.get(r.repo).cause : `Repo ${r.repo} is not the top folder of its git repository`;
-        return { ...r, status: "UNVERIFIED", reason: unjudgedReason(cause, r.reason), new: true };
+        const why = noBase.has(r.repo) ? noBase.get(r.repo) : belowTop(r.repo);
+        return { ...r, status: "UNVERIFIED", reason: unjudgedReason(why, r.reason), new: true };
       }
       return { ...r, new: true };
     });
   const shownBases = Object.fromEntries(compared.map((id) => [id, bases[id]]));
-  return finish(headWs, "diff", shownBases, results, rules, profileNoBase !== null);
+  return finish(headWs, "diff", shownBases, results, collected.skipped, rules, profileNoBase !== null);
 }
 
 /**

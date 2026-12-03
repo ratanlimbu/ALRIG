@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join, resolve, relative } from "node:path";
-import { mkdirSync, writeFileSync, utimesSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, utimesSync, realpathSync, rmSync, readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tempDir, writeTree, initRepo } from "./helpers.mjs";
-import { findRepoRoot, mainRepoRoot, findProfile } from "../../plugins/webrig/scripts/lib/lookup.mjs";
+import { findRepoRoot, mainRepoRoot, findProfile, noticeOnce } from "../../plugins/webrig/scripts/lib/lookup.mjs";
 
 const SEC = 1e3;
 const profileText = (repos) => JSON.stringify({ schemaVersion: 1, repos });
@@ -167,4 +167,17 @@ test("a directory without .git uses itself as the repo root", (t) => {
   const ws = tempDir("wr-lk-", t);
   writeTree(ws, { "plain/.claude/webrig.json": profileText([]), "plain/src/a.ts": "x" });
   same(findProfile(join(ws, "plain", "src", "a.ts"), { cacheDir: join(ws, "cache") }), join(ws, "plain", ".claude", "webrig.json"));
+});
+
+test("noticeOnce keeps one notice per guard: notice-read-<hash> and notice-write-<hash>", (t) => {
+  const ws = tempDir("wr-lk-", t);
+  writeTree(ws, { "app/.claude/webrig.json": "{ nope" });
+  const profile = join(ws, "app", ".claude", "webrig.json");
+  const cacheDir = join(ws, "cache");
+  assert.equal(noticeOnce(profile, "read", { cacheDir }), true);
+  assert.equal(noticeOnce(profile, "write", { cacheDir }), true, "the write guard's notice is its own");
+  assert.equal(noticeOnce(profile, "read", { cacheDir }), false);
+  assert.equal(noticeOnce(profile, "write", { cacheDir }), false);
+  assert.deepEqual(readdirSync(cacheDir).map((n) => n.replace(/[0-9a-f]{16}.json$/, "<hash>")).sort(),
+    ["notice-read-<hash>", "notice-write-<hash>"]);
 });

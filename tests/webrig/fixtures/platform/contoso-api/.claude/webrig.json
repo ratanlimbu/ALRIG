@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "shape": "platform",
+  "level": "platform",
+  "workspaceRoot": "..",
+  "repos": [
+    { "id": "api", "path": ".", "tiers": ["api", "worker"] },
+    { "id": "bc-app-1", "path": "../contoso-bc-app", "tiers": [], "readOnly": true },
+    { "id": "bc-app-2", "path": "../contoso-bc-host", "tiers": [], "readOnly": true },
+    { "id": "web", "path": "../contoso-web", "tiers": ["spa", "contract"] }
+  ],
+  "architecture": {
+    "sources": [ { "path": "api:docs/architecture/architecture.md", "describes": "today" } ],
+    "adrDir": null,
+    "registers": { "decisions": "^D\\d+$", "risks": "^R\\d+$" }
+  },
+  "contract": {
+    "path": "web:src/contract",
+    "style": "route-calls",
+    "routeFunction": "defineRoute",
+    "handlersPath": ["api:src/routes/**"],
+    "basePath": "/api"
+  },
+  "errors": {
+    "mapPath": "api:src/errors/map.ts",
+    "codesPath": "web:src/contract/errors.ts",
+    "codesExport": "ErrorCode",
+    "renderPath": "web:src/errors/**"
+  },
+  "identity": {
+    "isolationKey": ["tenant", "company"],
+    "isolationIdentifiers": { "tenant": ["tenantId"], "company": ["companyId"] },
+    "keyedCalls": [ { "module": "api:src/shared-state/store.ts", "methods": ["get", "set"], "keyArg": 0 } ],
+    "bindingPath": "api:src/auth/**"
+  },
+  "sharedState": {
+    "interface": "api:src/shared-state/store.ts",
+    "backends": ["redis"],
+    "contractTests": "api:test/shared-state.contract.mjs"
+  },
+  "secrets": { "files": ["deploy/app.PublishSettings"] },
+  "commands": {
+    "api": { "typecheck": "npm run typecheck", "test": "node" },
+    "web": { "typecheck": "npm run typecheck", "lint": "npm run lint" }
+  },
+  "invariants": [],
+  "forbidden": [],
+  "ci": { "format": "json" }
+}

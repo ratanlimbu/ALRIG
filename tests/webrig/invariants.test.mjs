@@ -9,6 +9,7 @@ import {
   createResolver, buildImportGraph, findChain, parseImports, loadTypeScript,
 } from "../../plugins/webrig/scripts/lib/imports.mjs";
 import { runInvariants, commandFailureReason } from "../../plugins/webrig/scripts/invariants.mjs";
+import { scanState } from "../../plugins/webrig/scripts/lib/scan-state.mjs";
 
 // Secret-shaped values are built by concatenation; no test file holds a literal secret.
 const CONN = "Account" + "Key=" + "abcdefgh12345678";
@@ -57,6 +58,16 @@ test("import-ban: no violation gives one location-less PASS", (t) => {
   const ws = workspace(t, { api: { "src/shared/redis-store.ts": "import \"redis\";\n", "src/a.ts": "export {};\n" } });
   const res = byId(run(ws, [REDIS_BAN]), "invariant.redis-iface");
   assert.deepEqual(res.map((r) => [r.status, r.file, r.line]), [["PASS", null, null]]);
+});
+
+test("a scan state passed in is the one the invariants read", (t) => {
+  const ws = workspace(t, { api: { "src/shared/redis-store.ts": "import \"redis\";\n", "src/a.ts": "import \"redis\";\n" } });
+  const st = scanState(ws);
+  const read = [];
+  const shared = { ...st, filesOf: (repo) => { read.push(repo.id); return st.filesOf(repo); } };
+  const res = byId(runInvariants(ws, { invariants: [REDIS_BAN], forbidden: [] }, shared), "invariant.redis-iface");
+  assert.deepEqual(res.map((r) => [r.status, r.file]), [["FAIL", "src/a.ts"]]);
+  assert.ok(read.includes("api"));
 });
 
 test("import-ban: an allowedIn matching no file is target missing, never PASS", (t) => {
@@ -342,6 +353,21 @@ test("call-ban: a bannedIn that matches no file is target missing, never PASS", 
   const res = byId(run(ws, [CALL_BAN]), "invariant.no-host-on-request");
   assert.deepEqual(res.map((r) => [r.status, tag(r), r.evidence]),
     [["UNVERIFIED", "Target missing", "api:src/modules/**"]]);
+});
+
+test("call-ban: an empty bannedIn is target missing, never left out of the report", (t) => {
+  const ws = workspace(t, { api: { "src/bc/host-client.ts": "export const host = 1;\n", "src/a.ts": "import \"./bc/host-client\";\n" } });
+  const res = byId(run(ws, [{ ...CALL_BAN, bannedIn: [] }]), "invariant.no-host-on-request");
+  assert.deepEqual(res.map((r) => [r.status, r.reason]), [["UNVERIFIED",
+    "Target missing: invariant no-host-on-request (D20) bans the client nowhere, so it is not checked; list where it is banned."]]);
+});
+
+test("pattern-ban: an in ref naming a profiled repo that was not found says so", (t) => {
+  const inv = { id: "no-mock", source: "R4", kind: "pattern-ban", pattern: "mockData", in: ["web:src/**"] };
+  const ws = workspace(t, { api: { "src/a.ts": "const m = mockData;\n" }, web: null });
+  const res = byId(run(ws, [inv]), "invariant.no-mock");
+  assert.deepEqual(res.map((r) => [r.status, r.repo, r.evidence, r.reason]), [["UNVERIFIED", "web", "web:src/**",
+    "Target missing: invariant no-mock (R4) names repo web, which was not found, so it is not checked; pass --repo web=<path> or correct the rule."]]);
 });
 
 test("forbidden: an in naming a tier no repo holds is tier missing, never PASS", (t) => {
